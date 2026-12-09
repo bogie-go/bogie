@@ -18,7 +18,7 @@ step() {
   printf '\n\033[1m== %s\033[0m\n' "$name"
   t=$(date +%s)
   case "$command" in
-    lint|signoff|scaffold|image|generators|serves|reloads|teardown|jobs|teardown_jobs) "$command" ;;
+    lint|signoff|scaffold|image|generators|serves|reloads|console|teardown|jobs|teardown_jobs) "$command" ;;
     *) sh -c "$command" ;;
   esac
   if [ $? -eq 0 ]; then
@@ -324,7 +324,9 @@ jobs() {
   grep -q 'status: app exec --reuse -r web ' config/deploy.yml || { echo "config/deploy.yml: the status alias should ask the web role only"; return 1; }
   cd "$OLDPWD" || return 1
   "$CI_JOBS_DIR/blog/bin/ci" || return 1
-  cd "$CI_JOBS_DIR/blog" && "$b" d job daily_digest || return 1
+  # Boot is the same with --jobs: the console reaches the store there too.
+  cd "$CI_JOBS_DIR/blog" && go run . db prepare >/dev/null 2>&1 && echo '1 + 2' | "$b" console 2>/dev/null | grep -q '=> 3' || { echo "the console does not start in a --jobs app"; return 1; }
+  "$b" d job daily_digest || return 1
   test ! -f app/jobs/daily_digest.go || { echo "daily_digest.go survived destroy"; return 1; }
   if grep -q DailyDigest app/jobs/jobs.go; then echo "periodic registration survived destroy"; return 1; fi
   "$b" d job send_welcome && "$b" doctor && cd "$OLDPWD" || return 1
@@ -334,6 +336,84 @@ jobs() {
 teardown_jobs() {
   [ -f "$CI_JOBS_DIR/blog/docker-compose.yml" ] || { echo "nothing to tear down"; return 0; }
   (cd "$CI_JOBS_DIR/blog" && docker compose down -v --remove-orphans)
+}
+
+# The console and the runner, the way a developer gets them: a model to talk
+# to, a compiled script that uses a generic function and the store, a piped
+# console session over the same store, and the promise that makes yaegi safe
+# to carry: the binary that is deployed never links it.
+console() {
+  [ -d "$CI_APP_DIR/blog" ] || { echo "no generated app"; return 1; }
+  cd "$CI_APP_DIR/blog" || return 1
+  b="$CI_APP_DIR/bogie"
+  log="$CI_APP_DIR/console.log"
+
+  if go list -deps . | grep -q github.com/traefik/yaegi; then echo "the app's binary links yaegi"; cd "$OLDPWD"; return 1; fi
+  grep -q '^/.bogie/' .gitignore && grep -q '^.bogie/' .dockerignore || { echo ".bogie is not ignored by git and docker"; cd "$OLDPWD"; return 1; }
+
+  # Development, like reloads: the database the server would use. Boot
+  # applies the new model's migration itself.
+  go run . db prepare >"$log" 2>&1 || { cat "$log"; cd "$OLDPWD"; return 1; }
+  "$b" g model post title:string body:text >>"$log" 2>&1 || { cat "$log"; cd "$OLDPWD"; return 1; }
+
+  # Declarations with a generic function, then statements: both shapes.
+  cat > "$CI_APP_DIR/script_decl.go" <<'GO'
+func Map[T, U any](xs []T, f func(T) U) []U {
+	out := make([]U, 0, len(xs))
+	for _, x := range xs {
+		out = append(out, f(x))
+	}
+	return out
+}
+
+func run() error {
+	post, err := s.CreatePost(ctx, models.Post{Title: "from the runner"})
+	if err != nil {
+		return err
+	}
+	posts, err := s.ListPosts(ctx, 20)
+	if err != nil {
+		return err
+	}
+	titles := Map(posts, func(p models.Post) string { return p.Title })
+	ys := []int{3, 1, 2}
+	slices.Sort(ys)
+	fmt.Println("runner:", titles, ys)
+	return s.DeletePost(ctx, strconv.FormatInt(post.ID, 10))
+}
+GO
+  "$b" runner "$CI_APP_DIR/script_decl.go" >"$CI_APP_DIR/runner.out" 2>>"$log" || { cat "$CI_APP_DIR/runner.out" "$log"; cd "$OLDPWD"; return 1; }
+  grep -q 'runner: \[from the runner\] \[1 2 3\]' "$CI_APP_DIR/runner.out" || { cat "$CI_APP_DIR/runner.out"; echo "runner printed the wrong thing"; cd "$OLDPWD"; return 1; }
+  printf 'if _, err := s.GetPost(ctx, "0"); !errors.Is(err, models.ErrNotFound) {\n\treturn err\n}\nfmt.Println("runner: not found, as it should")\n' > "$CI_APP_DIR/script_stmt.go"
+  "$b" runner "$CI_APP_DIR/script_stmt.go" 2>>"$log" | grep -q 'runner: not found' || { cat "$log"; echo "the statement script failed"; cd "$OLDPWD"; return 1; }
+  # A script that fails fails the command.
+  printf 'return fmt.Errorf("boom")\n' > "$CI_APP_DIR/script_fail.go"
+  if "$b" runner "$CI_APP_DIR/script_fail.go" >/dev/null 2>&1; then echo "a failing script exited 0"; cd "$OLDPWD"; return 1; fi
+  test -z "$(ls -d .bogie/runner-* 2>/dev/null)" || { echo "the runner left its temporary files"; cd "$OLDPWD"; return 1; }
+
+  # A piped session: every verb of the store, and the not-found error.
+  "$b" console >"$CI_APP_DIR/console.out" 2>>"$log" <<'EOF'
+post, err := s.CreatePost(ctx, models.Post{Title: "Hello", Body: "first"})
+id := strconv.FormatInt(post.ID, 10)
+got, err := s.GetPost(ctx, id)
+got.Title
+got.Title = "Hello, updated"
+got, err = s.UpdatePost(ctx, got)
+got.Title
+posts, err := s.ListPosts(ctx, 20)
+len(posts) > 0
+err = s.DeletePost(ctx, id)
+_, err = s.GetPost(ctx, id)
+errors.Is(err, models.ErrNotFound)
+EOF
+  [ $? -eq 0 ] || { cat "$CI_APP_DIR/console.out" "$log"; echo "the console session failed"; cd "$OLDPWD"; return 1; }
+  [ "$(grep -c '^=> ' "$CI_APP_DIR/console.out")" = 4 ] && grep -q '=> "Hello, updated"' "$CI_APP_DIR/console.out" && tail -1 "$CI_APP_DIR/console.out" | grep -q '=> true' || { cat "$CI_APP_DIR/console.out"; echo "the console printed the wrong thing"; cd "$OLDPWD"; return 1; }
+  # A line that does not work fails the run, and the ones after it still ran.
+  if printf 'nothing_here\n1 + 1\n' | "$b" console >"$CI_APP_DIR/console.out" 2>/dev/null; then echo "a failing line exited 0"; cd "$OLDPWD"; return 1; fi
+  grep -q '=> 2' "$CI_APP_DIR/console.out" || { echo "the line after a failure did not run"; cd "$OLDPWD"; return 1; }
+  "$b" d model post >>"$log" 2>&1 || { cd "$OLDPWD"; return 1; }
+  cd "$OLDPWD" || return 1
+  echo "console and runner: a generic script, a piped store session, errors, no yaegi in the binary"
 }
 
 # The generated app's bin/ci started a compose stack named blog-service.
@@ -371,6 +451,7 @@ step "Generated app: image builds"   "image"
 step "Generators: into that app"    "generators"
 step "Generated app: serves"        "serves"
 step "Generated app: live reload"   "reloads"
+step "Generated app: console, runner" "console"
 step "Generated app: tear down"     "teardown"
 step "With --jobs: scaffold, g job, d job, its own bin/ci" "jobs"
 step "With --jobs: tear down"       "teardown_jobs"

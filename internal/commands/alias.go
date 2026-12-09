@@ -1,9 +1,8 @@
 package commands
 
-// aliases are the short forms `s`, `t`, `g` and `d`, and only those. `c`
-// has no console to point at (there is none, by design; see docs/DESIGN.md
-// §2).
+// aliases are the short forms `s`, `t`, `g`, `d` and `c`, and only those.
 var aliases = map[string]string{
+	"c": "console",
 	"s": "server",
 	"t": "test",
 	"g": "generate",

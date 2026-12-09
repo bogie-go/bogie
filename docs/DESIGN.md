@@ -18,7 +18,9 @@ eventually needs, with a conventional layout and generators that wire.
     bogie new blog
     cd blog && bogie server
 
-The generated app **never imports bogie**. After `bogie new`, the code is the user's.
+The generated app **never depends on bogie itself**: nothing in it imports the
+tool or calls back to it, so after `bogie new` the code is the user's. Ecosystem
+libraries are fine, among them yaegi as a development-only tool (§12.14).
 
 ---
 
@@ -70,7 +72,7 @@ Use whatever the Go ecosystem provides. Wire it once. Build only what is missing
 | Generators that also *wire* | **bogie g** | **gap** |
 | One command surface (`db:*`, `s`) | app binary + `bogie` proxy | **gap** |
 | Conventions and agent instructions | `AGENTS.md`, `docs/` | **gap** |
-| Console | none — `make psql` plus test helpers | **won't fix** |
+| Console | **yaegi v0.16.3** behind a small `Evaluator` interface, in a per-app dev-only host under `.bogie/console`; `bogie runner FILE` compiles the same code as real Go for what yaegi cannot do — decided 2026-12-10, §12.14 | ecosystem (glue) |
 
 Why sqlc suits agent-written code: SQL lives in `.sql` files, the compiler
 checks it against the migrations, and the generated Go is deterministic. A wrong
@@ -186,7 +188,7 @@ database. No fixtures directory: fixed data is seeds.
 | --- | --- | --- |
 | Where it runs | a developer's laptop | laptop **and** the deployed container |
 | Knows about | templates, the layout | config, database, the running app |
-| Commands | `new`, `g`, `d`, `doctor`, `app:update`, the `db:*` / `credentials:*` tasks as proxies, and `db:status` (read-only, in the tool) | `serve`, `worker`, `db …`, `migrate …` |
+| Commands | `new`, `g`, `d`, `doctor`, `app:update`, the `db:*` / `credentials:*` tasks as proxies, `db:status` (read-only, in the tool), and `console` / `runner`, which generate a dev-only host and run it (§12.14) | `serve`, `worker`, `db …`, `migrate …` |
 
 The runtime commands cannot live only in `bogie`: on a deployed host there is no
 generator, but there must be a way to migrate and roll back. kchat already does
@@ -1178,6 +1180,62 @@ best metaphor for a scaffold, but a common word), **Ballast**, **Turnout**,
     `go get -tool`. Running the server and the worker together is two
     terminals, as it was before. `bin/setup` and the connection-refused hint
     remain the open half of issue #11.
+
+14. **Console and runner.** **Decided 2026-12-10 (issue #48), reversing the
+    old "won't fix: a console" line: `bogie console` (alias `bogie c`) on
+    yaegi v0.16.3, and `bogie runner FILE` as the compiled fallback.** The
+    direction (Mac, 2026-12-09) was that the console should feel like Rails
+    by putting the **store** in front: `ctx` and `s` are loaded, so
+    `s.CreatePost(ctx, models.Post{Title: "Hi"})` is the whole session. The
+    store API is exactly what `g model` writes (string ids, a limit on
+    `ListPosts`); nothing about the console changes a generated signature.
+    A throwaway PoC (2026-12-09) established what follows.
+
+    - **The tool cannot host the app's code.** An interpreter can only call
+      Go that was compiled into its own binary, and the installed `bogie`
+      does not contain the app. So `bogie console` generates a host `main`
+      inside the app's module, under `.bogie/console/` (gitignored, in
+      `.dockerignore`, skipped by `./...`), builds it and runs it. That keeps
+      the *Two CLIs* rule (§4): the tool generates and execs it, and the
+      app's own binary gains no `console` subcommand, so yaegi is never
+      linked into what is deployed. `bogie runner` is the same mechanism
+      without the interpreter: it wraps a file in a temporary `main`
+      (`.bogie/runner-*`, removed afterwards) and `go run`s it, so generics,
+      `slices`, `maps` and iterators all work, at about 0.8 s warm and 5.7 s
+      cold. It is not interactive.
+    - **One boot.** `app/boot.go` (`app.Boot`) loads the config, migrates at
+      boot when configured, wraps failures in `database.Hint` and opens the
+      store. `NewApplication`, the runner and the console all start there, so
+      they cannot wire the app three different ways.
+    - **yaegi is a `tool`, not an import.** `go.mod` carries `tool
+      github.com/traefik/yaegi/cmd/yaegi`, the way Air, goose and sqlc are
+      pinned: `go mod tidy` keeps it, `go tool yaegi extract` is available,
+      and no package of the app imports it, so `go build .` never links it
+      (checked with `go list -deps .` and `go version -m` on the built
+      binary). Only the generated, gitignored host imports `interp`. A build
+      tag on a `cmd/console` was the alternative; it would put interpreter
+      code in the committed tree and in every `go vet ./...`, which this
+      does not.
+    - **Symbols are cached.** `yaegi extract` writes the tables the
+      interpreter needs for `app/models`, `db/adapter`, `db/sqlc` and the
+      pgx types they use (about 2 s per package). They are regenerated when
+      a hash of `go.mod`, `go.sum`, the Go version, the package list and the
+      sources of those three directories changes, which includes `bogie g
+      model`; otherwise only the host is rebuilt (0.6 s warm).
+    - **An `Evaluator` interface** (`Eval`, `Incomplete`) sits between the
+      loop (`templates/console/repl.go`, tested against a fake) and yaegi, so
+      yaegi v2 or ixgo can replace v0.16.3 later without touching the loop.
+      v2.0.1 (tagged 2026-11-27) has generics but a session can only import
+      the standard library, so there is no way yet to load `s` into it.
+    - **What yaegi v0.16.3 cannot do**, and the banner says so: inferred
+      generic calls (explicit instantiation works), most of `slices` and
+      `maps`, `min`/`max`, range-over-func, and `yaegi extract` silently drops
+      generic functions such as `pgx.CollectRows`. A generic call over an app
+      type can panic the interpreter; the host recovers and says to use the
+      runner. It is a Go 1.21-era interpreter, so the gap grows with Go.
+    - **Scripting.** Piped lines are evaluated in order and their values
+      printed (`--echo` makes a transcript); the exit status is 1 when any
+      line failed. `bin/ci` uses it.
 
 ---
 

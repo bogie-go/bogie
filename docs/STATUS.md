@@ -1,7 +1,7 @@
 # Status
 
 Where Bogie stands, for whoever picks it up next, on whatever machine. Updated
-2026-11-14, at v1.0.0 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
+2026-12-10, after v1.0.0 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
 state.
 
 ## Milestones
@@ -18,6 +18,7 @@ state.
 | `model:sync` and `:null`: follow a hand-written migration into the model, queries, store and factory | **done** 2026-10-29, v0.6.0 (2026-10-30), fixed in v0.6.1; DESIGN §5b |
 | Authorization, status and schedules: `g policy`, `g scaffold --policy`, the token `role` claim and `MintFor`, `db:status`, `g job --every` | **done**, v0.7.0 (2026-11-13) |
 | v1.0.0: the first stable release and the 1.x compatibility promise | **v1.0.0 tagged 2026-11-14**: #41, #42 and #43 merged 2026-11-13; release notes in `docs/release-notes/v1.0.0.md` |
+| `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, unreleased; DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host under `.bogie/` |
 
 ## What works today
 
@@ -33,6 +34,12 @@ Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
                                                  server and worker rebuild and restart
                                                  on save in development (Air, .air.toml);
                                                  production runs the compiled binary
+    bogie c | console [--echo]                   a Go prompt on yaegi v0.16.3 with ctx, s
+                                                 (the store), models, q, db loaded; piped
+                                                 lines run as a script (exit 1 if one
+                                                 failed). Dev-only host in .bogie/console
+    bogie runner FILE.go [args]                  the same boot and names, compiled with
+                                                 go run: real Go, so generics work
     bogie db:prepare db:migrate db:rollback db:migrate:status db:migrate:redo
           db:reset db:seed db:create db:drop db:version
     bogie db:status [-h]                         read-only, in the tool itself: host,
@@ -228,6 +235,14 @@ pushing; on a clean tree a green run signs off the commit.
   `bogie-go/bogie-go.com` repo, `main` at the root, plain HTML, DNS at
   GoDaddy. Edit `index.html` there and push. In M5 it gets a `go-import`
   meta tag so `bogie-go.com/bogie` can be the vanity import path.
+- **Console and runner (#48), built 2026-12-10, not yet released.** What to
+  watch: yaegi v0.16.3 is a Go 1.21-era interpreter and the gap widens with
+  each Go release (the banner and the error hints send people to `bogie
+  runner`); swap it behind `Evaluator` when yaegi v2 or ixgo can import the
+  app's packages (v2.0.1 cannot yet). The first `bogie console` in an app takes
+  about 6 s (symbols for five packages, then the host build), and rebuilds the
+  symbols whenever `g model` or `go.mod` change. `bin/ci` has a
+  "console, runner" step; like the live-reload step it needs the app's Postgres.
 - **Issue #11**, the rest of it: `bin/setup`, and a documented
   native-Postgres path next to the Compose one in both READMEs. Live reload
   landed 2026-10-06 (DESIGN.md §12.12), and so did the actionable hint: a

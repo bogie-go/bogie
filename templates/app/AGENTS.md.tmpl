@@ -20,6 +20,8 @@ and nothing else.
     make g_migration_<name>   author a migration (go tool goose)
     make server         run the HTTP server (go run . serve); migrates at boot
     bogie server        the same, with live reload in development (Air)
+    bogie console       a Go prompt with ctx, s (the store) and models loaded (bogie c)
+    bogie runner FILE   run a Go file with those same names, compiled
     make test           go test -p 1 -race -cover ./...
     make lint           gofmt check, go vet, golangci-lint
     bin/ci              every check, run locally; green ends with gh signoff
@@ -27,7 +29,7 @@ and nothing else.
 `bogie` runs the same commands from any subdirectory, spelled with a colon for
 tasks: `bogie db:prepare`, `db:migrate`, `db:rollback`, `db:seed`, `db:status`,
 `credentials:edit -e production`, `server` (`s`), `test` (`t`). The tool adds the colon
-spelling; the app never imports it. `bogie db:status` prints where the database
+spelling; the app never depends on it. `bogie db:status` prints where the database
 is, the Postgres version, the latest goose migration and how many are still
 pending, and how many tables exist. It only reads, and it uses the same
 settings as `bogie server`.
@@ -476,6 +478,40 @@ registered, stopping at the first error. That makes idempotency the seed's
 own job — insert with `ON CONFLICT DO NOTHING`, or check before creating —
 `bogie d
 seed demo_posts` removes it, file and registration together.
+
+### Try something against the real data
+
+    bogie console
+
+opens a Go prompt (yaegi, so Go 1.21-era) with the app booted the way the
+server boots it: `ctx`, `s` (the store, the one controllers use), `q` and `db`
+(the raw sqlc queries and their pool) and the `models` package. State carries
+across lines:
+
+    > post, err := s.CreatePost(ctx, models.Post{Title: "Hi"})
+    > s.GetPost(ctx, strconv.FormatInt(post.ID, 10))
+    > s.ListPosts(ctx, 20)
+    > errors.Is(err, models.ErrNotFound)
+
+Lines piped in are evaluated in order, so `echo 's.ListPosts(ctx, 20)' |
+bogie console` is a script, and it exits 1 if any line failed. The
+interpreter cannot do inferred generic calls, most of `slices` and `maps`,
+`min`/`max` or range-over-func; when a line needs one, put it in a file and
+run `bogie runner FILE`, which compiles it as real Go with the same names
+(`ctx`, `s`, `q`, `db`) already declared. A file is either statements (return an
+error to fail) or declarations with a `func run() error`:
+
+    func run() error {
+        posts, err := s.ListPosts(ctx, 20)
+        fmt.Println(len(posts))
+        return err
+    }
+
+Both live in `.bogie/`, which is gitignored and kept out of the image; yaegi
+is pinned as a `tool` in `go.mod` and no package of the app imports it, so the
+deployed binary never links it. Both boot through `app.Boot` in `app/boot.go`,
+the same start-up the server uses, which applies pending migrations when
+`migrate_at_boot` is on.
 
 ### Change a table
 

@@ -28,6 +28,8 @@ Inside an app (found by its bogie.toml, from any subdirectory):
   server, s                run it; migrates at boot, reloads on save
   worker                   work the job queue (apps made with --jobs)
   routes                   every mounted route, method and path
+  console, c               a Go prompt with the app loaded: ctx, s (the store), models
+  runner FILE.go           run a Go file against the app: the same names, compiled
   test, t [PKGS]           go test -race -cover ./...
   lint                     gofmt, vet, golangci-lint
   ci                       every check, locally, then sign off (bin/ci)
@@ -65,6 +67,10 @@ func main() {
 		err = commands.ModelSync(os.Args[2:], os.Stdout)
 	case "app:update":
 		err = commands.Update(os.Args[2:], os.Stdout)
+	case "console":
+		err = commands.Console(os.Args[2:], os.Stdout)
+	case "runner":
+		err = commands.Runner(os.Args[2:], os.Stdout)
 	case "server", "worker", "routes", "test", "lint", "ci", "migrate", "credentials":
 		err = commands.Proxy(command, os.Args[2:], os.Stdout)
 	case "db":

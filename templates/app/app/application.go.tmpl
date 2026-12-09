@@ -14,11 +14,8 @@ import (
 {{end}}
 	"{{.Module}}/app/controllers"{{if .Jobs}}
 	"{{.Module}}/app/jobs"{{end}}
-	"{{.Module}}/app/services/database"
-	"{{.Module}}/app/services/migrate"
 	"{{.Module}}/config"
 	"{{.Module}}/db/adapter"
-	"{{.Module}}/lib/logger"
 )
 
 // Application holds everything the process needs.
@@ -37,39 +34,17 @@ type Application struct {
 	jobsRegistered bool{{end}}
 }
 
-// NewApplication loads configuration and opens every connection. It returns an
-// error rather than exiting: only main decides to stop the process.
+// NewApplication boots the core (see Boot), then builds what only the server
+// needs: the job queue and the controllers. It returns an error rather than
+// exiting: only main decides to stop the process.
 func NewApplication(ctx context.Context) (*Application, error) {
-	cfg, err := config.Load()
+	core, err := Boot(ctx, os.Stderr)
 	if err != nil {
 		return nil, err
 	}
-	log := logger.New(cfg.Server.LogLevel, cfg.Env)
-
-	// Printed before anything connects, so a wrong setting shows up next to
-	// the failure it causes rather than after it.
-	if cfg.Env != config.EnvTest {
-		cfg.PrintTo(os.Stderr)
-	}
-
-	// Schema first, then everything that depends on it. The migrations are
-	// embedded in this binary, so the schema a container runs against is
-	// always the one its code was built for. Failing here stops the deploy,
-	// which is the point: serving traffic against a half-applied schema is
-	// worse.
-	if cfg.Database.MigrateAtBoot {
-		if err := migrate.Run(ctx, cfg.Database.URL, log); err != nil {
-			// database.Hint tells apart the three ways this fails -- nothing
-			// listening, credentials refused, database not created yet --
-			// because the pgx error alone reads the same for all of them.
-			return nil, database.Hint(err, cfg.Database.URL)
-		}
-	}
-
-	store, err := adapter.Open(ctx, cfg.Database.URL)
-	if err != nil {
-		return nil, database.Hint(err, cfg.Database.URL)
-	}
+	// Named for the lines `bogie g controller` inserts below, which refer to
+	// cfg, log and store.
+	cfg, log, store := core.Config, core.Log, core.Store
 {{if .Jobs}}
 	// River runs on the same Postgres, so a job enqueued in a transaction
 	// commits with the business row or not at all. The workers, and any
