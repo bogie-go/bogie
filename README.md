@@ -36,8 +36,11 @@ already work. It builds only what has no equivalent: the generator that creates
 a new service, and generators that also **register** what they write, because
 Go has no autoload.
 
-The generated app **never imports Bogie**. Delete the tool tomorrow and the
-app does not notice.
+The generated app **never depends on Bogie itself**: no package of it imports
+the tool, and nothing in it calls back. Delete the tool tomorrow and the app does
+not notice. Third-party libraries are another matter: Gin, sqlc's pgx, River
+and the rest are the point, and yaegi, the interpreter behind `bogie console`, is
+one too, kept as a development tool the deployed binary never links.
 
 <p align="center"><img src="docs/welcome.webp" width="640" alt="The welcome page a new app serves at / in development"></p>
 
@@ -176,6 +179,8 @@ One command surface, spelled the same everywhere:
 | `bogie db:migrate`, `db:rollback`, `db:seed` | run by the app's own binary |
 | `bogie db:status` | host, port, database, Postgres version, latest goose migration and how many are pending, and how many tables; read-only, same settings as `bogie server` |
 | `bogie credentials:edit` | an encrypted file, key never committed |
+| `bogie console` (`bogie c`) | a Go prompt (yaegi) with `ctx`, `s` (the store), `models`, and raw `q` / `db` loaded; state carries across lines, and piped lines run as a script. Quiet start (`Loading development environment …`), a `blog(dev):001>` prompt, `help`, `exit`. At a terminal: Up/Down history kept in `.bogie/console_history`, Left/Right, Ctrl-A/Ctrl-E, and Go colored as you type (`NO_COLOR` turns the colors off; piped output is always plain) |
+| `bogie g script NAME`, `bogie runner script/NAME.go` | a Go file in `script/` (`//go:build ignore`, so `go build ./...`, `go vet` and the linters skip it) run against the same boot and names, compiled with `go run`: real Go, generics included. Any file runs, anywhere: statements, or a `func run() error` |
 | `bogie s`, `bogie t`, `bin/ci` | serve with live reload, test, and the whole pipeline |
 
 Every new app also ships:

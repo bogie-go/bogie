@@ -8,7 +8,8 @@ Bogie is a Go API service generator: a CLI (`bogie`) that scaffolds an
 API-only, Postgres-only Go service out of existing ecosystem tools (Gin,
 sqlc + pgx/v5, goose, River, Kamal 2) and builds only what has no Go
 equivalent: a project generator and generators that also *wire* new code in.
-The generated app never imports bogie. It is deliberately NOT a full-stack Go
+The generated app never depends on bogie itself (third-party libraries are fine,
+yaegi among them as a dev-only tool, DESIGN.md §12.14). It is deliberately NOT a full-stack Go
 framework; Andurel holds that slot.
 
 `docs/DESIGN.md` is the source of truth; read it before changing the
@@ -112,6 +113,21 @@ generated app's `.golangci.yml`, which bin/ci enforces.
   relies on Air forwarding the signal, and Air sometimes hangs. The
   measurements and the dead end (`exec` makes it worse) are in §12.13 — read
   it before trying again. Running the server and the worker is two terminals.
+- **A console on yaegi, a runner on `go run`.** Decided 2026-12-10 (DESIGN.md
+  §12.14, issue #48): `bogie console`/`c` interprets with yaegi v0.16.3 behind
+  an `Evaluator` interface; `bogie runner FILE` compiles the same names as real
+  Go. Both generate a dev-only host under the app's gitignored `.bogie/` and
+  boot through `app.Boot` (`app/boot.go`), which the server uses too. The host
+  is a nested module (`.bogie/console/go.mod`, replacing the app with `../..`)
+  that pins yaegi and the line editor reeflective/readline (history in
+  `.bogie/console_history`, colors from a small `go/scanner` highlighter, both
+  off unless stdin and stdout are terminals and `NO_COLOR` is empty), so the
+  app's `go.mod` never mentions either and they are never linked into a
+  deployed binary. Scripts for the runner live in `script/` (`//go:build
+  ignore` + `package main`; `bogie g script NAME`), never the app root.
+  `bogie app:update` brings an older app up to date for both (boot.go, script/,
+  the `.bogie/` ignore lines, yaegi out of go.mod; DESIGN §5a). The store API is
+  untouched.
 - **No telemetry.** MIT, single maintainer.
 
 ## The six rules the generated app enforces

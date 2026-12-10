@@ -3,6 +3,10 @@
 /bin/*
 !/bin/ci
 /tmp/
+
+# What `bogie console` and `bogie runner` generate while they work: a host
+# binary and its symbol tables, and a script's wrapper. Never committed.
+/.bogie/
 *.test
 *.out
 .DS_Store

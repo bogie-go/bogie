@@ -34,6 +34,7 @@ touched; a file you added to a package by hand stays.
   bogie d service publish_post
   bogie d job send_welcome
   bogie d seed demo_posts
+  bogie d script backfill_slugs
   bogie d authentication token
   bogie d policy post
   bogie d config smtp
@@ -150,6 +151,8 @@ func destroyIn(root string, args []string, out io.Writer) error {
 				wires = append(wires, periodic)
 			}
 		}
+	case "script":
+		files, err = generate.Script(name)
 	case "seed":
 		files, _, err = generate.Seed(module, name)
 		wires = generate.SeedWirePrefix(name)

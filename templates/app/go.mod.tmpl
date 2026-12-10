@@ -19,6 +19,10 @@ require (
 // sqlc` and the live reload `bogie server` uses, never a global install
 // that drifts from what the binary embeds or what the committed models
 // were generated with.
+//
+// The interpreter and line editor behind `bogie console` are not here: the
+// console host is a module of its own under .bogie/ (see bogie console), so
+// nothing in this go.mod can drag them into the deployed binary.
 tool (
 	github.com/air-verse/air
 	github.com/bogie-go/credentials/cmd/credentials

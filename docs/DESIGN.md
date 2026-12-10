@@ -18,7 +18,9 @@ eventually needs, with a conventional layout and generators that wire.
     bogie new blog
     cd blog && bogie server
 
-The generated app **never imports bogie**. After `bogie new`, the code is the user's.
+The generated app **never depends on bogie itself**: nothing in it imports the
+tool or calls back to it, so after `bogie new` the code is the user's. Ecosystem
+libraries are fine, among them yaegi and a line editor as development-only dependencies of the console host (§12.14).
 
 ---
 
@@ -70,7 +72,7 @@ Use whatever the Go ecosystem provides. Wire it once. Build only what is missing
 | Generators that also *wire* | **bogie g** | **gap** |
 | One command surface (`db:*`, `s`) | app binary + `bogie` proxy | **gap** |
 | Conventions and agent instructions | `AGENTS.md`, `docs/` | **gap** |
-| Console | none — `make psql` plus test helpers | **won't fix** |
+| Console | **yaegi v0.16.3** behind a small `Evaluator` interface and **reeflective/readline v1.3.0** for the prompt (history, emacs keys, live colors), in a per-app dev-only host module under `.bogie/console`; `bogie runner script/NAME.go` compiles the same code as real Go for what yaegi cannot do — decided 2026-12-10, §12.14 | ecosystem (glue) |
 
 Why sqlc suits agent-written code: SQL lives in `.sql` files, the compiler
 checks it against the migrations, and the generated Go is deterministic. A wrong
@@ -121,6 +123,8 @@ db/
   seeds/                      plain Go, one function per file, re-run every
                                time db seed runs (§4.1)
 public/                        404.html · 500.html, go:embedded (§5)
+script/                        one-off Go scripts for `bogie runner`, each
+                               `//go:build ignore` (§12.14); README.md
 lib/logger/
 docs/
 Makefile · Dockerfile · docker-compose.yml · config/deploy.yml · .golangci.yml
@@ -186,7 +190,7 @@ database. No fixtures directory: fixed data is seeds.
 | --- | --- | --- |
 | Where it runs | a developer's laptop | laptop **and** the deployed container |
 | Knows about | templates, the layout | config, database, the running app |
-| Commands | `new`, `g`, `d`, `doctor`, `app:update`, the `db:*` / `credentials:*` tasks as proxies, and `db:status` (read-only, in the tool) | `serve`, `worker`, `db …`, `migrate …` |
+| Commands | `new`, `g`, `d` (including `g script`), `doctor`, `app:update`, the `db:*` / `credentials:*` tasks as proxies, `db:status` (read-only, in the tool), and `console` / `runner`, which generate a dev-only host and run it (§12.14) | `serve`, `worker`, `db …`, `migrate …` |
 
 The runtime commands cannot live only in `bogie`: on a deployed host there is no
 generator, but there must be a way to migrate and roll back. kchat already does
@@ -637,6 +641,32 @@ app from the morning's commit to the afternoon's, merging an edited
 rather than merged, the marker is rewritten, and the credentials file and
 key are never looked at. A `+dirty` recorded version cannot be served by any
 proxy, and the command says so and reports two-way without writing.
+
+**The console and runner (2026-12-10, §12.14).** The merge alone brings an
+old app most of the way: for a v1.0.0 app it `create`s `app/boot.go` and
+`script/README.md`, merges `app/application.go` onto `Boot`, and updates
+`.gitignore`, `.dockerignore`, `AGENTS.md` and `README.md`; for an app from
+the first console commit (a160fb9) it replaces `app/boot.go` (gaining
+`WithLogger`) and adds `script/`. Two things a merge cannot do are done by
+targeted edits (`internal/commands/update_console.go`), after the merge, in
+the same report vocabulary and under `--pretend`: **(1)** `.gitignore` and
+`.dockerignore` get a `.bogie/` line when, once the merge is applied, they
+still have none (any of `/.bogie/`, `.bogie/`, `/.bogie`, `.bogie` counts, so
+the user's spelling is kept and a run twice adds nothing; a missing file is not
+created and one with conflict markers is not touched); **(2)** `go.mod`, which
+is never merged, loses yaegi: its `require` line and its `tool` line, in
+block or one-line form, and the comment a160fb9 wrote about it, replaced by
+the current wording; everything else in the file is byte for byte as it was.
+It stays, with a `skip` line, if the app's own code imports yaegi. Line edits,
+not `x/mod/modfile`, since the tool has no dependency on it and the existing
+`go.mod` handling here is lines too; `go mod tidy` then drops yaegi's
+transitive modules from `go.sum`. If the merge leaves `app/application.go` in
+conflict the report adds a hint naming what `NewApplication` must start with.
+Nothing is written when base cannot be rendered (offline, or a `+dirty`
+recorded version), as before. Separately, `bogie console` checks its
+prerequisites before building and names the fix: no `app/boot.go`, a `Boot`
+without `WithLogger`, conflict markers in it, or an app from before the v0.5.0
+layout all say `run bogie app:update` (or point at the upgrade guide).
 
 **When.** Two prerequisites landed in M5 before the tag, or the first upgrade
 would have been impossible: the tool's version comes from the build, not a constant; and
@@ -1178,6 +1208,165 @@ best metaphor for a scaffold, but a common word), **Ballast**, **Turnout**,
     `go get -tool`. Running the server and the worker together is two
     terminals, as it was before. `bin/setup` and the connection-refused hint
     remain the open half of issue #11.
+
+14. **Console and runner.** **Decided 2026-12-10 (issue #48), reversing the
+    old "won't fix: a console" line: `bogie console` (alias `bogie c`) on
+    yaegi v0.16.3, and `bogie runner FILE` as the compiled fallback.** The
+    direction (Mac, 2026-12-09) was that the console should feel like Rails
+    by putting the **store** in front: `ctx` and `s` are loaded, so
+    `s.CreatePost(ctx, models.Post{Title: "Hi"})` is the whole session. The
+    store API is exactly what `g model` writes (string ids, a limit on
+    `ListPosts`); nothing about the console changes a generated signature.
+    A throwaway PoC (2026-12-09) established what follows.
+
+    - **The tool cannot host the app's code.** An interpreter can only call
+      Go that was compiled into its own binary, and the installed `bogie`
+      does not contain the app. So `bogie console` generates a host `main`
+      inside the app's module, under `.bogie/console/` (gitignored, in
+      `.dockerignore`, skipped by `./...`), builds it and runs it. That keeps
+      the *Two CLIs* rule (§4): the tool generates and execs it, and the
+      app's own binary gains no `console` subcommand, so the interpreter is never
+      linked into what is deployed. `bogie runner` is the same mechanism
+      without the interpreter: it wraps a file (by convention one in
+      `script/`) in a temporary `main`
+      (`.bogie/runner-*`, removed afterwards) and `go run`s it, so generics,
+      `slices`, `maps` and iterators all work, at about 0.8 s warm and 5.7 s
+      cold. It is not interactive.
+    - **One boot.** `app/boot.go` (`app.Boot`) loads the config, migrates at
+      boot when configured, wraps failures in `database.Hint` and opens the
+      store. `NewApplication`, the runner and the console all start there, so
+      they cannot wire the app three different ways.
+    - **The console's libraries live in the host's own module, not in the
+      app's `go.mod`.** The interpreter (yaegi) and the line editor
+      (reeflective/readline) are only ever imported by the generated host, so
+      they must not be able to reach the deployed binary and must survive
+      `go mod tidy` in a fresh clone, where the gitignored `.bogie/` does not
+      exist. A library with no command cannot be a `tool`, and a plain
+      `require` with no importer is dropped by `tidy` in a clone. So
+      `.bogie/console/` is a **nested module** (`bogie.local/console`, from
+      `templates/dev/console_go.mod.tmpl`) that requires yaegi and readline at
+      versions pinned in the *tool* (`yaegiVersion`, `readlineVersion` in
+      `internal/commands/console.go`), `replace`s the app with `../..`, and
+      carries yaegi as its own `tool` for `extract`. The app's `go.mod` and
+      `go.sum` never mention either library (yaegi's earlier `tool` line is
+      gone), so `go mod tidy` there is stable with or without `.bogie/`
+      (checked on a plain and a `--jobs` app), `go list -deps .` and `go
+      version -m` on the built binary show neither, and a nested module is
+      invisible to the app's `./...`. The host imports `{{module}}/app`,
+      `app/models` and `db/*`, none of them `internal/`, so the replace works
+      across the module boundary. Cost: the first `bogie console` runs `go mod
+      tidy` in the host and fetches the two libraries (network once, then the
+      module cache); bumping a pin is a release of the tool, not an
+      `app:update`. Alternatives rejected: `go get` into the app on demand
+      (rewrites a committed file, and `tidy` in a clone removes it again), a
+      `tools.go` with a build tag (interpreter and editor code in the committed
+      tree and in every `go vet`), and a fake `tool` (`go tool` needs a `main`
+      package, and readline has none).
+    - **The line editor is reeflective/readline v1.3.0.** Wanted: history
+      that persists, emacs keys (Up/Down, Left/Right, Ctrl-A, Ctrl-E), pure Go
+      without cgo, Windows, and a hook for colors while typing. liner (v1.2.3,
+      Oct 2026) is the lightest and the most careful at a terminal, but has no
+      highlighting hook; chzyer/readline has a Painter but was last released in
+      2022, and its fork ergochat/readline (v0.1.3, Sep 2024) keeps the Painter
+      but has been quiet since; reeflective (Jul 2026) has
+      `SyntaxHighlighter`, history sources, `inputrc` support, Windows, and is
+      maintained. Its costs are noted, not hidden: it asks the terminal for
+      the cursor position (`ESC[6n`) as it draws, so on a terminal that does
+      not answer it would wait, and it sets the cursor shape; and its history
+      file is JSON lines (`.bogie/console_history`, one line per accepted
+      input, so a multi-line function is several entries). The loop keeps
+      its own continuation prompt (`. `) and reads one line at a time through
+      a `LineReader`; the library is the host's adapter and the loop in
+      `templates/console/repl.go` still imports only the standard library.
+      Piped input never touches it.
+    - **Colors and editing follow the terminal, decided in one tested
+      function** (`console.Plan`): the editor only when stdin and stdout are
+      terminals and `TERM` is not `dumb`; colors only with the editor and
+      only when `NO_COLOR` is empty or unset (any non-empty value turns them
+      off and keeps the editing). Piped or redirected, the session is the
+      same bytes as before, no escape codes, which `bin/ci` relies on and
+      checks. Colors come from a small `go/scanner` tokenizer
+      (`templates/console/highlight.go`: keywords, strings and runes, numbers,
+      comments, `true`/`false`/`nil` and a few predeclared types) used twice:
+      live in the input line, and on the `%#v` text of a value, which is Go
+      syntax. chroma would have looked richer and cost a dependency larger
+      than the console; the tokenizer is 80 lines, never fails on half-typed
+      input, and its output with the escapes removed is always the input.
+    - **The console starts as quietly as `rails c`.** The host boots with
+      `app.Boot(ctx, nil, app.WithLogger(log))`: no configuration summary (the
+      server still prints it), and a logger that drops INFO and keeps
+      warnings and errors on stderr. `Boot` gained a variadic `BootOption`
+      (`WithLogger`) rather than a new signature, so the server and the runner
+      call it as before. The host reads the one INFO record it needs ("schema
+      applied", with its `from` and `to`) to print `applied 2 migrations (now
+      at 2026…)`; nothing is printed when the schema was current. The opening
+      is `Loading development environment (Bogie v1.2.3, blog)` and `Type
+      "help" for help.`; the Bogie version is passed to the host as a flag, so
+      a new tool version does not rebuild it. These lines are for a person:
+      with stdin piped they are not printed (stdout holds only results); with
+      stdin at a terminal and stdout captured they go to stderr.
+    - **The prompt is `blog(dev):001> `**, `blog(dev):002* ` while a
+      statement is unfinished (`development` is `dev`, `production` `prod`,
+      others as they are). The number counts the lines typed, as irb does, so
+      a three-line function shows 001, 002, 003 and the next input 004;
+      blank lines and comments do not count. Piped sessions print no prompt;
+      `--echo` keeps its `> ` / `. ` transcript format, which `bin/ci` and the
+      goldens rely on. `help`, `exit` and `quit` (also `exit()`, `quit()`)
+      are answered by the loop, at the start of a statement, so they work
+      whatever yaegi can do; `exit` ends with status 0 (1 only if an earlier
+      piped line failed) and Ctrl-D still works. The help text
+      (`templates/console/help.go`) names a Get and a List method found on the
+      store by reflection, so its examples exist in the app, and carries the
+      yaegi limits that used to be in the banner; each example was run in a
+      session.
+    - **Scripts live in `script/`, not the app root.** `bogie runner` takes
+      any file, but a package-less `script.go` saved in the root breaks `go
+      build .`, `go list ./...` and `go vet ./...`, and the first docs said to
+      do exactly that. Candidates were a folder Go skips by name (`_script/`,
+      the `testdata` rule) and a folder whose files carry `//go:build ignore`.
+      Chosen: **`script/` with `//go:build ignore` and a `package main`
+      line.** `script/` is the name Rails apps had for this, and `//go:build
+      ignore` is the idiom Go itself uses for `go run` helpers, so every
+      tool already agrees: `go build ./...`, `go vet ./...`, `go list ./...`,
+      `go test ./...` and golangci-lint skip it without configuration
+      (checked on a generated app with a script present), where a `_` folder
+      is hidden from `./...` but `gofmt` still walks it, and a
+      constraint says in the file itself that it is not part of the build. The `package main` line is required for a different reason: the
+      app's lint step is `gofmt -l .`, and gofmt rejects a package-less
+      file in either kind of folder, so a statements-only script cannot live
+      in the repo. `bogie g script NAME` therefore writes the declarations
+      shape (`func run() error`) with that header; the runner blanks the
+      `//go:build` line (line numbers hold, so `script/x.go:6` in a compile
+      error is still the user's line 6) and still accepts any file anywhere,
+      `/tmp/x.go` with no package clause included. The generator is small
+      because a seed's is the same shape minus the marker: no wiring, so
+      `bogie d script NAME` removes the file, `--pretend` and `skip`/
+      `conflict` behave as for any generator, and `doctor` has nothing to
+      check. The app ships `script/README.md` (so the folder exists in git)
+      and `.dockerignore` keeps it out of the image. Known cost: an editor
+      sees `ctx`, `s` and `fmt` as undefined in a script, since they come from
+      the runner's wrapper.
+    - **Symbols are cached.** `yaegi extract` writes the tables the
+      interpreter needs for `app/models`, `db/adapter`, `db/sqlc` and the
+      pgx types they use (about 2 s per package). They are regenerated when
+      a hash of the app's `go.mod` and `go.sum`, the host's `go.mod` (the pins),
+      the Go version, the package list and the
+      sources of those three directories changes, which includes `bogie g
+      model`; otherwise only the host is rebuilt (0.6 s warm).
+    - **An `Evaluator` interface** (`Eval`, `Incomplete`) sits between the
+      loop (`templates/console/repl.go`, tested against a fake) and yaegi, so
+      yaegi v2 or ixgo can replace v0.16.3 later without touching the loop.
+      v2.0.1 (tagged 2026-11-27) has generics but a session can only import
+      the standard library, so there is no way yet to load `s` into it.
+    - **What yaegi v0.16.3 cannot do**, and `help` and the error hints say so: inferred
+      generic calls (explicit instantiation works), most of `slices` and
+      `maps`, `min`/`max`, range-over-func, and `yaegi extract` silently drops
+      generic functions such as `pgx.CollectRows`. A generic call over an app
+      type can panic the interpreter; the host recovers and says to use the
+      runner. It is a Go 1.21-era interpreter, so the gap grows with Go.
+    - **Scripting.** Piped lines are evaluated in order and their values
+      printed (`--echo` makes a transcript); the exit status is 1 when any
+      line failed. `bin/ci` uses it.
 
 ---
 

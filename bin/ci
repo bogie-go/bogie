@@ -18,7 +18,7 @@ step() {
   printf '\n\033[1m== %s\033[0m\n' "$name"
   t=$(date +%s)
   case "$command" in
-    lint|signoff|scaffold|image|generators|serves|reloads|teardown|jobs|teardown_jobs) "$command" ;;
+    lint|signoff|scaffold|image|generators|serves|reloads|console|updates|teardown|jobs|teardown_jobs) "$command" ;;
     *) sh -c "$command" ;;
   esac
   if [ $? -eq 0 ]; then
@@ -324,7 +324,9 @@ jobs() {
   grep -q 'status: app exec --reuse -r web ' config/deploy.yml || { echo "config/deploy.yml: the status alias should ask the web role only"; return 1; }
   cd "$OLDPWD" || return 1
   "$CI_JOBS_DIR/blog/bin/ci" || return 1
-  cd "$CI_JOBS_DIR/blog" && "$b" d job daily_digest || return 1
+  # Boot is the same with --jobs: the console reaches the store there too.
+  cd "$CI_JOBS_DIR/blog" && go run . db prepare >/dev/null 2>&1 && echo '1 + 2' | "$b" console 2>/dev/null | grep -q '=> 3' || { echo "the console does not start in a --jobs app"; return 1; }
+  "$b" d job daily_digest || return 1
   test ! -f app/jobs/daily_digest.go || { echo "daily_digest.go survived destroy"; return 1; }
   if grep -q DailyDigest app/jobs/jobs.go; then echo "periodic registration survived destroy"; return 1; fi
   "$b" d job send_welcome && "$b" doctor && cd "$OLDPWD" || return 1
@@ -334,6 +336,204 @@ jobs() {
 teardown_jobs() {
   [ -f "$CI_JOBS_DIR/blog/docker-compose.yml" ] || { echo "nothing to tear down"; return 0; }
   (cd "$CI_JOBS_DIR/blog" && docker compose down -v --remove-orphans)
+}
+
+# pty_console BOGIE ENV...: one console session at a pseudo-terminal, as a
+# person at a keyboard would have it (answering the terminal's cursor-position
+# query, which a real terminal does): type "hello", recall it with Up, wrap it
+# in len( ) with Ctrl-A and Ctrl-E, Enter, ask for help, and exit. Prints the raw output.
+pty_console() {
+  env $2 TERM=xterm-256color python3 -I - "$1" <<'PY'
+import os, pty, select, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], "console"])
+out = b""
+def drain(t):
+    global out
+    end = time.time() + t
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.1)
+        if r:
+            try:
+                d = os.read(fd, 65536)
+            except OSError:
+                return
+            out += d
+            for _ in range(d.count(b"\x1b[6n")):
+                os.write(fd, b"\x1b[1;3R")
+t0 = time.time()
+while time.time() - t0 < 90 and b"for help" not in out:
+    drain(0.5)
+drain(1)
+for step in (b'"hello"\r', b"\x1b[A", b"\x01", b"len(", b"\x05", b")\r", b"help\r", b"exit\r"):
+    try:
+        os.write(fd, step)
+    except OSError:
+        break
+    drain(0.8)
+sys.stdout.buffer.write(out)
+PY
+}
+
+# The console and the runner, the way a developer gets them: a model to talk
+# to, a compiled script that uses a generic function and the store, a piped
+# console session over the same store, a script kept in script/ that Go's own
+# tools never see, the editor at a real terminal (a pty), and the promise that
+# makes the interpreter and the line editor safe to carry: the binary that is
+# deployed never links them, and the app's go.mod never mentions them.
+console() {
+  [ -d "$CI_APP_DIR/blog" ] || { echo "no generated app"; return 1; }
+  cd "$CI_APP_DIR/blog" || return 1
+  b="$CI_APP_DIR/bogie"
+  log="$CI_APP_DIR/console.log"
+
+  if go list -deps . | grep -q -e github.com/traefik/yaegi -e github.com/reeflective; then echo "the app's binary links yaegi or the line editor"; cd "$OLDPWD"; return 1; fi
+  if grep -q -e yaegi -e reeflective go.mod go.sum; then echo "the app's go.mod or go.sum names the console's libraries"; cd "$OLDPWD"; return 1; fi
+  grep -q '^/.bogie/' .gitignore && grep -q '^.bogie/' .dockerignore || { echo ".bogie is not ignored by git and docker"; cd "$OLDPWD"; return 1; }
+
+  # Development, like reloads: the database the server would use. The steps
+  # before this one left it with migrations the app's files may no longer match
+  # (the generators step wrote one stamped 2099), and a migration generated
+  # now, stamped today, is then "out of order" and boot refuses it. So write
+  # the model first, then start the database over: every migration applies in
+  # file order on an empty one.
+  "$b" g model post title:string body:text >"$log" 2>&1 || { cat "$log"; cd "$OLDPWD"; return 1; }
+  go run . db drop --yes >>"$log" 2>&1 && go run . db prepare >>"$log" 2>&1 || { cat "$log"; cd "$OLDPWD"; return 1; }
+
+  # A script kept where scripts live: script/, written by the generator, with
+  # a generic function and the store. Go's own tools must not notice it.
+  "$b" g script report >>"$log" 2>&1 || { cat "$log"; cd "$OLDPWD"; return 1; }
+  cat > script/report.go <<'GO'
+//go:build ignore
+
+package main
+
+func Map[T, U any](xs []T, f func(T) U) []U {
+	out := make([]U, 0, len(xs))
+	for _, x := range xs {
+		out = append(out, f(x))
+	}
+	return out
+}
+
+func run() error {
+	post, err := s.CreatePost(ctx, models.Post{Title: "from the runner"})
+	if err != nil {
+		return err
+	}
+	posts, err := s.ListPosts(ctx, 20)
+	if err != nil {
+		return err
+	}
+	titles := Map(posts, func(p models.Post) string { return p.Title })
+	ys := []int{3, 1, 2}
+	slices.Sort(ys)
+	fmt.Println("runner:", titles, ys)
+	return s.DeletePost(ctx, strconv.FormatInt(post.ID, 10))
+}
+GO
+  go build ./... && go vet ./... || { echo "a file in script/ broke go build or go vet"; cd "$OLDPWD"; return 1; }
+  go list ./... | grep -q '/script' && { echo "go list ./... lists script/"; cd "$OLDPWD"; return 1; }
+  test -z "$(gofmt -l .)" || { gofmt -l .; echo "a file in script/ is not gofmt-clean"; cd "$OLDPWD"; return 1; }
+  "$b" runner script/report.go >"$CI_APP_DIR/runner.out" 2>>"$log" || { cat "$CI_APP_DIR/runner.out" "$log"; cd "$OLDPWD"; return 1; }
+  grep -q 'runner: \[from the runner\] \[1 2 3\]' "$CI_APP_DIR/runner.out" || { cat "$CI_APP_DIR/runner.out"; echo "runner printed the wrong thing"; cd "$OLDPWD"; return 1; }
+  # A compile error names the user's file and line.
+  printf '//go:build ignore\n\npackage main\n\nfunc run() error {\n\tvar x int = "no"\n\treturn x\n}\n' > script/bad.go
+  "$b" runner script/bad.go 2>&1 | grep -q 'script/bad.go:6' || { echo "a compile error does not name script/bad.go:6"; cd "$OLDPWD"; return 1; }
+  "$b" d script bad >>"$log" 2>&1 && "$b" d script report >>"$log" 2>&1 || { cat "$log"; cd "$OLDPWD"; return 1; }
+  test ! -e script/report.go && test -f script/README.md || { echo "d script left the script or removed script/README.md"; cd "$OLDPWD"; return 1; }
+  # A file anywhere else runs too, with no package clause at all.
+  printf 'if _, err := s.GetPost(ctx, "0"); !errors.Is(err, models.ErrNotFound) {\n\treturn err\n}\nfmt.Println("runner: not found, as it should")\n' > "$CI_APP_DIR/script_stmt.go"
+  "$b" runner "$CI_APP_DIR/script_stmt.go" 2>>"$log" | grep -q 'runner: not found' || { cat "$log"; echo "the statement script failed"; cd "$OLDPWD"; return 1; }
+  # A script that fails fails the command.
+  printf 'return fmt.Errorf("boom")\n' > "$CI_APP_DIR/script_fail.go"
+  if "$b" runner "$CI_APP_DIR/script_fail.go" >/dev/null 2>&1; then echo "a failing script exited 0"; cd "$OLDPWD"; return 1; fi
+  test -z "$(ls -d .bogie/runner-* 2>/dev/null)" || { echo "the runner left its temporary files"; cd "$OLDPWD"; return 1; }
+
+  # A piped session: every verb of the store, and the not-found error.
+  "$b" console >"$CI_APP_DIR/console.out" 2>>"$log" <<'EOF'
+post, err := s.CreatePost(ctx, models.Post{Title: "Hello", Body: "first"})
+id := strconv.FormatInt(post.ID, 10)
+got, err := s.GetPost(ctx, id)
+got.Title
+got.Title = "Hello, updated"
+got, err = s.UpdatePost(ctx, got)
+got.Title
+posts, err := s.ListPosts(ctx, 20)
+len(posts) > 0
+err = s.DeletePost(ctx, id)
+_, err = s.GetPost(ctx, id)
+errors.Is(err, models.ErrNotFound)
+EOF
+  [ $? -eq 0 ] || { cat "$CI_APP_DIR/console.out" "$log"; echo "the console session failed"; cd "$OLDPWD"; return 1; }
+  [ "$(grep -c '^=> ' "$CI_APP_DIR/console.out")" = 4 ] && grep -q '=> "Hello, updated"' "$CI_APP_DIR/console.out" && tail -1 "$CI_APP_DIR/console.out" | grep -q '=> true' || { cat "$CI_APP_DIR/console.out"; echo "the console printed the wrong thing"; cd "$OLDPWD"; return 1; }
+  # A line that does not work fails the run, and the ones after it still ran.
+  if printf 'nothing_here\n1 + 1\n' | "$b" console >"$CI_APP_DIR/console.out" 2>/dev/null; then echo "a failing line exited 0"; cd "$OLDPWD"; return 1; fi
+  grep -q '=> 2' "$CI_APP_DIR/console.out" || { echo "the line after a failure did not run"; cd "$OLDPWD"; return 1; }
+  # Piped, the output is plain text: no escape codes, whatever TERM and NO_COLOR say.
+  printf '"x"\n1 + 1\n' | TERM=xterm-256color env -u NO_COLOR "$b" console >"$CI_APP_DIR/console.out" 2>/dev/null
+  if grep -q "$(printf '\033')" "$CI_APP_DIR/console.out"; then echo "piped console output has escape codes"; cd "$OLDPWD"; return 1; fi
+  # The editor, at a pseudo-terminal: history recall (Up), Ctrl-A and Ctrl-E,
+  # colors, the history file; and NO_COLOR keeps the editing, drops the colors.
+  if command -v python3 >/dev/null 2>&1; then
+    rm -f .bogie/console_history
+    pty_console "$b" 'env -u NO_COLOR' >"$CI_APP_DIR/pty.out" || { cat "$CI_APP_DIR/pty.out"; echo "the console at a terminal failed"; cd "$OLDPWD"; return 1; }
+    grep -q "$(printf '\033')\[33m5$(printf '\033')\[0m" "$CI_APP_DIR/pty.out" || { cat -v "$CI_APP_DIR/pty.out"; echo "no colored => 5 (Up, Ctrl-A, Ctrl-E, Enter) at a terminal"; cd "$OLDPWD"; return 1; }
+    grep -q 'Leave with exit' "$CI_APP_DIR/pty.out" && grep -q 'blog(dev):001> ' "$CI_APP_DIR/pty.out" && ! grep -q 'env=development' "$CI_APP_DIR/pty.out" || { cat -v "$CI_APP_DIR/pty.out"; echo "the console's opening, prompt or help is wrong"; cd "$OLDPWD"; return 1; }
+    grep -q 'len(\\"hello\\")' .bogie/console_history || { cat .bogie/console_history; echo "the history file lacks the edited line"; cd "$OLDPWD"; return 1; }
+    pty_console "$b" 'NO_COLOR=1' >"$CI_APP_DIR/pty.out" || { cat "$CI_APP_DIR/pty.out"; echo "the console at a terminal failed with NO_COLOR"; cd "$OLDPWD"; return 1; }
+    grep -q '=> 5' "$CI_APP_DIR/pty.out" && ! grep -q "$(printf '\033')\[3[0-9]m" "$CI_APP_DIR/pty.out" || { cat -v "$CI_APP_DIR/pty.out"; echo "NO_COLOR=1 still painted the output"; cd "$OLDPWD"; return 1; }
+  fi
+  "$b" d model post >>"$log" 2>&1 || { cd "$OLDPWD"; return 1; }
+  cd "$OLDPWD" || return 1
+  echo "console and runner: a script in script/, a piped store session, the editor at a pty, errors, no yaegi or line editor in the binary"
+}
+
+# An app made by an older Bogie, brought up to date by app:update, and what the
+# console and runner then need of it: v1.0.0, which has no console at all, and
+# a160fb9, the first console, which had yaegi in the app's go.mod. Each is made
+# by `go run bogie@VERSION new`, so this needs the module proxy, as app:update
+# itself does. Same development database as the console step above, started
+# over.
+updates() {
+  b="$CI_APP_DIR/bogie"
+  for old in v1.0.0 a160fb957d40; do
+    dir="$CI_APP_DIR/old-$old"
+    log="$dir/ci.log"
+    rm -rf "$dir"; mkdir -p "$dir" || return 1
+    cd "$dir" || return 1
+    go run "github.com/bogie-go/bogie@$old" new blog --module=example.com/blog >"$log" 2>&1 || { cat "$log"; echo "$old: could not make the old app"; cd "$OLDPWD"; return 1; }
+    cd blog || return 1
+    go run "github.com/bogie-go/bogie@$old" g scaffold post title:string body:text >>"$log" 2>&1 || { cat "$log"; echo "$old: g scaffold failed"; cd "$OLDPWD"; return 1; }
+    git init -q && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "generated by $old" || { cd "$OLDPWD"; return 1; }
+
+    # --pretend says what it would do and writes nothing.
+    "$b" app:update --pretend >"$dir/pretend.out" 2>&1 || { cat "$dir/pretend.out"; echo "$old: app:update --pretend failed"; cd "$OLDPWD"; return 1; }
+    grep -q 'script/README.md' "$dir/pretend.out" || { cat "$dir/pretend.out"; echo "$old: the plan does not add script/"; cd "$OLDPWD"; return 1; }
+    test -z "$(git status --porcelain)" || { git status --short; echo "$old: --pretend wrote files"; cd "$OLDPWD"; return 1; }
+
+    "$b" app:update >"$dir/update.out" 2>&1 || { cat "$dir/update.out"; echo "$old: app:update failed"; cd "$OLDPWD"; return 1; }
+    if grep -q conflict "$dir/update.out"; then cat "$dir/update.out"; echo "$old: app:update left conflicts"; cd "$OLDPWD"; return 1; fi
+    test -f app/boot.go && test -f script/README.md && grep -q '^/.bogie/' .gitignore && grep -q '^.bogie/' .dockerignore || { echo "$old: boot.go, script/ or the ignore files are missing after app:update"; cd "$OLDPWD"; return 1; }
+    if grep -q yaegi go.mod; then grep -n yaegi go.mod; echo "$old: yaegi is still in go.mod"; cd "$OLDPWD"; return 1; fi
+    cp go.mod "$dir/go.mod.before"; cp go.sum "$dir/go.sum.before"
+    go mod tidy && cmp go.mod "$dir/go.mod.before" && cmp go.sum "$dir/go.sum.before" || { echo "$old: go mod tidy changes go.mod after app:update"; cd "$OLDPWD"; return 1; }
+    git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "app:update" || { cd "$OLDPWD"; return 1; }
+    "$b" app:update | grep -q 'nothing to update' || { echo "$old: a second app:update is not a no-op"; cd "$OLDPWD"; return 1; }
+
+    # The updated app, at the console and the runner: a create/get/list session
+    # over the store, and a script kept in script/.
+    go run . db drop --yes >>"$log" 2>&1; go run . db prepare >>"$log" 2>&1 || { cat "$log"; cd "$OLDPWD"; return 1; }
+    printf 'post, err := s.CreatePost(ctx, models.Post{Title: "Hello"})\nerr\nstrconv.FormatInt(post.ID, 10)\ngot, err := s.GetPost(ctx, strconv.FormatInt(post.ID, 10))\ngot.Title\nposts, err := s.ListPosts(ctx, 20)\nlen(posts)\n' | "$b" console >"$dir/console.out" 2>>"$log"
+    [ $? -eq 0 ] && grep -q '=> "Hello"' "$dir/console.out" && tail -1 "$dir/console.out" | grep -q '=> 1' || { cat "$dir/console.out" "$log"; echo "$old: the console session after app:update failed"; cd "$OLDPWD"; return 1; }
+    printf '//go:build ignore\n\npackage main\n\nfunc run() error {\n\tposts, err := s.ListPosts(ctx, 20)\n\tfmt.Println("old app, posts:", len(posts))\n\treturn err\n}\n' > script/count.go
+    "$b" runner script/count.go 2>>"$log" | grep -q 'old app, posts: 1' || { cat "$log"; echo "$old: the runner on script/count.go failed"; cd "$OLDPWD"; return 1; }
+    go build ./... && go vet ./... || { echo "$old: script/ broke go build or go vet"; cd "$OLDPWD"; return 1; }
+    go run . db drop --yes >>"$log" 2>&1
+    cd "$OLDPWD" || return 1
+  done
+  echo "old apps: app:update brought v1.0.0 and a160fb9 up to date; console session and runner work, yaegi gone from go.mod, tidy stable"
 }
 
 # The generated app's bin/ci started a compose stack named blog-service.
@@ -371,6 +571,8 @@ step "Generated app: image builds"   "image"
 step "Generators: into that app"    "generators"
 step "Generated app: serves"        "serves"
 step "Generated app: live reload"   "reloads"
+step "Generated app: console, runner" "console"
+step "Old apps: app:update, then console, runner" "updates"
 step "Generated app: tear down"     "teardown"
 step "With --jobs: scaffold, g job, d job, its own bin/ci" "jobs"
 step "With --jobs: tear down"       "teardown_jobs"
