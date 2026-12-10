@@ -3,23 +3,31 @@
 //
 // Command console is the host `bogie console` builds and runs: the app's own
 // boot code (app.Boot, the same as the server and `bogie runner`) with an
-// interpreter in front of it. It lives under .bogie/ in {{.Name}}, which is
-// gitignored and kept out of the image, so nothing here is ever deployed.
+// interpreter and a line editor in front of it. It lives under .bogie/ in
+// {{.Name}}, which is gitignored and kept out of the image, and is a module of
+// its own (go.mod beside it), so nothing here is ever deployed.
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"go/build"
 	"io"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reeflective/readline"
+	"github.com/reeflective/readline/inputrc"
 	"github.com/traefik/yaegi/interp"
 	"github.com/traefik/yaegi/stdlib"
+	"golang.org/x/term"
 
 	"{{.Module}}/app"
 	"{{.Module}}/db/sqlc"
@@ -58,20 +66,92 @@ var _ *sqlc.Queries
 
 func main() { os.Exit(run()) }
 
+// bootLog is the logger the console boots the app with. A person at a prompt
+// does not need "schema up to date", so INFO and below are dropped; warnings
+// and errors still reach stderr. It keeps the one fact worth saying, that
+// migrations were applied, for the opening lines to report.
+type bootLog struct {
+	slog.Handler // writes the warnings
+	seen         *applied
+}
+
+type applied struct {
+	ok       bool
+	from, to int64
+}
+
+func newBootLog() (*slog.Logger, *applied) {
+	a := &applied{}
+	h := &bootLog{Handler: slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}), seen: a}
+	return slog.New(h), a
+}
+
+func (h *bootLog) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *bootLog) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == "schema applied" {
+		h.seen.ok = true
+		r.Attrs(func(a slog.Attr) bool {
+			switch a.Key {
+			case "from":
+				h.seen.from = a.Value.Int64()
+			case "to":
+				h.seen.to = a.Value.Int64()
+			}
+			return true
+		})
+	}
+	if r.Level < slog.LevelWarn {
+		return nil
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h *bootLog) WithAttrs(as []slog.Attr) slog.Handler {
+	return &bootLog{Handler: h.Handler.WithAttrs(as), seen: h.seen}
+}
+
+func (h *bootLog) WithGroup(name string) slog.Handler {
+	return &bootLog{Handler: h.Handler.WithGroup(name), seen: h.seen}
+}
+
+// storeExamples finds a Get and a List method on the store for the same
+// model, so help can show calls that exist in this app.
+func storeExamples(store any) (get, list string) {
+	t := reflect.TypeOf(store)
+	var names []string
+	for i := 0; i < t.NumMethod(); i++ {
+		names = append(names, t.Method(i).Name)
+	}
+	sort.Strings(names)
+	for _, g := range names {
+		if !strings.HasPrefix(g, "Get") {
+			continue
+		}
+		for _, l := range names {
+			if strings.HasPrefix(l, "List"+strings.TrimPrefix(g, "Get")) {
+				return g, l
+			}
+		}
+	}
+	return "", ""
+}
+
 func run() int {
 	echo := flag.Bool("echo", false, "repeat each input line before its result, for a transcript")
+	bogieVersion := flag.String("bogie-version", "", "the version of bogie that started this console")
 	flag.Parse()
 
 	ctx := context.Background()
 	interactive := isTerminal(os.Stdin)
+	// A line editor and colors only at a terminal that can take them; piped,
+	// the session is the plain text it always was.
+	edit, color := Plan(interactive, isTerminal(os.Stdout), os.Getenv)
 
-	// The configuration summary is for a person at a prompt; a piped run
-	// prints only what the lines it was given print.
-	var configOut io.Writer
-	if interactive {
-		configOut = os.Stderr
-	}
-	core, err := app.Boot(ctx, configOut)
+	// Quiet start-up, like a Rails console: no configuration summary and no
+	// INFO lines. Warnings and errors still print.
+	log, migrated := newBootLog()
+	core, err := app.Boot(ctx, nil, app.WithLogger(log))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "console:", err)
 		return 1
@@ -99,21 +179,101 @@ func run() int {
 		return 1
 	}
 
+	// The opening lines are for a person at a prompt: on stdout when the
+	// whole session is at a terminal, on stderr when only the input is (the
+	// output is being captured), and absent when the input is piped.
 	if interactive {
-		fmt.Printf("{{.Name}} console (%s). Loaded: ctx, s (the store), q (sqlc queries), db (pool), models.\n", core.Config.Env)
-		fmt.Println("Interpreted by yaegi: no inferred generic calls, little of slices/maps, no min/max or range-over-func.")
-		fmt.Println("For real Go with the same names, write a file and run: bogie runner FILE. Ctrl-D exits.")
+		var w io.Writer = os.Stderr
+		if edit {
+			w = os.Stdout
+		}
+		fmt.Fprintf(w, "Loading %s environment (Bogie %s, {{.Name}})\n", core.Config.Env, *bogieVersion)
+		if migrated.ok {
+			fmt.Fprintf(w, "%s\n", appliedLine(ctx, pool, migrated))
+		}
+		fmt.Fprintln(w, `Type "help" for help.`)
 	}
-	failed := Session{In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Prompt: interactive, Echo: *echo}.Run(ev)
+	get, list := storeExamples(core.Store)
+	session := Session{
+		In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Prompt: interactive, Echo: *echo, Color: color,
+		Label: "{{.Name}}(" + EnvShort(core.Config.Env) + ")", Help: Help("{{.Name}}", get, list),
+	}
+	if edit {
+		history := filepath.Join(".bogie", "console_history")
+		if wd, err := os.Getwd(); err == nil {
+			history = filepath.Join(wd, history)
+		}
+		ed, err := newEditor(history, color)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "console:", err)
+			return 1
+		}
+		session.Lines = ed
+	}
+	failed := session.Run(ev)
 	if failed > 0 && !interactive {
 		return 1
 	}
 	return 0
 }
 
-func isTerminal(f *os.File) bool {
-	fi, err := f.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+// appliedLine says how many migrations Boot just applied.
+func appliedLine(ctx context.Context, pool *pgxpool.Pool, a *applied) string {
+	var n int
+	err := pool.QueryRow(ctx, "select count(*) from goose_db_version where is_applied and version_id > $1 and version_id <= $2", a.from, a.to).Scan(&n)
+	if err != nil || n == 0 {
+		return fmt.Sprintf("applied migrations (now at %d)", a.to)
+	}
+	if n == 1 {
+		return fmt.Sprintf("applied 1 migration (now at %d)", a.to)
+	}
+	return fmt.Sprintf("applied %d migrations (now at %d)", n, a.to)
+}
+
+func isTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
+
+// editor is the LineReader over github.com/reeflective/readline: Up and Down
+// walk the history, Left and Right move, Ctrl-A and Ctrl-E (the emacs keys, or
+// whatever the person's ~/.inputrc says) jump, and the line is colored as it
+// is typed. Like yaegi it is only here, in the host.
+type editor struct {
+	sh     *readline.Shell
+	prompt string
+}
+
+// newEditor opens the history file (the lines of past sessions, appended to
+// as each line is accepted) and, when color is on, the highlighter.
+func newEditor(history string, color bool) (*editor, error) {
+	e := &editor{sh: readline.NewShell(inputrc.WithApp("bogie"))}
+	// The editor opens an existing file; the first session has none.
+	if err := os.MkdirAll(filepath.Dir(history), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(history, os.O_CREATE|os.O_RDONLY, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("history %s: %w", history, err)
+	}
+	_ = f.Close()
+	src, err := readline.NewHistoryFromFile(history)
+	if err != nil {
+		return nil, fmt.Errorf("history %s: %w", history, err)
+	}
+	e.sh.History.Add("console", src)
+	if color {
+		e.sh.SyntaxHighlighter = func(line []rune) string { return Highlight(string(line)) }
+	}
+	e.sh.Prompt.Primary(func() string { return e.prompt })
+	return e, nil
+}
+
+// ReadLine is LineReader: Ctrl-C is ErrInterrupt, Ctrl-D io.EOF.
+func (e *editor) ReadLine(prompt string) (string, error) {
+	e.prompt = prompt
+	line, err := e.sh.Readline()
+	if errors.Is(err, readline.ErrInterrupt) {
+		return "", ErrInterrupt
+	}
+	return line, err
 }
 
 // yaegi is the Evaluator over github.com/traefik/yaegi. It is the only file
@@ -141,7 +301,7 @@ func newYaegi(env map[string]reflect.Value) (*yaegi, error) {
 
 // limits is said after an error that looks like the interpreter's, not the
 // line's: yaegi v0.16 is a Go 1.21-era interpreter.
-const limits = "\n  (an interpreter limit, not necessarily a mistake: bogie runner FILE compiles the same code as real Go)"
+const limits = "\n  (an interpreter limit, not necessarily a mistake: bogie runner script/NAME.go compiles the same code as real Go)"
 
 // limitSigns are the shapes yaegi's own shortcomings take: a panic inside it,
 // a generic it cannot instantiate, a stdlib helper it does not have, a symbol

@@ -42,6 +42,12 @@ The file is one of two shapes:
 
       func run() error { ... }
 
+Keep scripts in script/ (bogie g script NAME writes one): Go's own tools skip
+that directory because each file starts with //go:build ignore, which the
+runner ignores too. A file anywhere else works as well, /tmp/x.go included,
+with or without a package clause. Never save one in the app root or a package
+directory: a loose .go file there breaks go build.
+
 A compile error names the line in your file.
 `
 
@@ -97,7 +103,7 @@ func Runner(args []string, out io.Writer) error {
 	}
 
 	rel := "./" + filepath.ToSlash(filepath.Join(devDir, filepath.Base(dir)))
-	return runChild(root, append([]string{"go", "run", rel}, scriptArgs...), "runner")
+	return runChild(root, append([]string{"go", "run", rel}, scriptArgs...), "runner", true)
 }
 
 // defaultImports is what a script has without asking, each with the use that
@@ -139,6 +145,7 @@ var declarationIntent = regexp.MustCompile(`(?m)^(func|import)\s`)
 // name the user's file and line.
 func wrapScript(src, name, module string) (string, error) {
 	imports := defaultImports(module)
+	src = blankBuildLines(src)
 
 	// "package main;" keeps the user's first line on line 1.
 	const lead = "package main;"
@@ -250,4 +257,24 @@ func blankOut(src string, ranges [][2]int, offset int) string {
 		}
 	}
 	return string(b)
+}
+
+// blankBuildLines overwrites the //go:build and // +build lines at the top of
+// src, the header that keeps Go's tools away from a file in script/, with
+// spaces. The wrapper is not that file, so the constraint means nothing to it,
+// and a file's line numbers hold because nothing is removed.
+func blankBuildLines(src string) string {
+	lines := strings.SplitAfter(src, "\n")
+	for i, l := range lines {
+		t := strings.TrimSpace(l)
+		switch {
+		case strings.HasPrefix(t, "//go:build") || strings.HasPrefix(t, "// +build"):
+			body := strings.TrimRight(l, "\r\n")
+			lines[i] = strings.Repeat(" ", len(body)) + l[len(body):]
+		case t == "" || strings.HasPrefix(t, "//"):
+		default:
+			return strings.Join(lines, "")
+		}
+	}
+	return strings.Join(lines, "")
 }

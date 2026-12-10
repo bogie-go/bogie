@@ -23,6 +23,19 @@ type Core struct {
 	Store  *adapter.Store
 }
 
+// BootOption changes how Boot starts the app. The server and `bogie runner`
+// take none.
+type BootOption func(*bootOptions)
+
+type bootOptions struct{ log *slog.Logger }
+
+// WithLogger replaces the logger Boot would build from the configuration, for
+// `bogie console`, which keeps start-up quiet: its logger says nothing of a
+// schema that was already current.
+func WithLogger(l *slog.Logger) BootOption {
+	return func(o *bootOptions) { o.log = l }
+}
+
 // Boot loads the configuration, brings the schema up to date when the
 // configuration says to, and opens the Store. It returns an error rather than
 // exiting: only main decides to stop the process.
@@ -30,12 +43,19 @@ type Core struct {
 // configOut, when not nil, receives the one-line configuration summary before
 // anything connects, so a wrong setting shows up next to the failure it
 // causes rather than after it. Nothing is printed in the test environment.
-func Boot(ctx context.Context, configOut io.Writer) (*Core, error) {
+func Boot(ctx context.Context, configOut io.Writer, opts ...BootOption) (*Core, error) {
+	var o bootOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, err
 	}
 	log := logger.New(cfg.Server.LogLevel, cfg.Env)
+	if o.log != nil {
+		log = o.log
+	}
 
 	if configOut != nil && cfg.Env != config.EnvTest {
 		cfg.PrintTo(configOut)

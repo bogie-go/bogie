@@ -1,0 +1,16 @@
+==> script/backfill_slugs.go
+//go:build ignore
+
+package main
+
+// Run with: bogie runner script/backfill_slugs.go
+//
+// Declared for you: ctx, s (the store), q (the sqlc queries) and db (the
+// pool). Imported for you: context, errors, fmt, maps, os, slices, strconv,
+// strings, time, models, adapter, sqlc and pgtype; add your own imports here
+// and they are merged in.
+func run() error {
+	// TODO: s.ListPosts(ctx, 20), and whatever else this script is for.
+	fmt.Println("backfill_slugs: nothing to do yet")
+	return nil
+}

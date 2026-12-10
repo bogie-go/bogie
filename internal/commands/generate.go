@@ -69,6 +69,10 @@ Generators:
                                     bogie:seeds in db/seeds/seeds.go. Unlike a
                                     migration, db seed runs every seed every
                                     time: write it safe to run twice
+  script NAME                       script/<name>.go, for bogie runner. Not
+                                    registered: Go's tools skip script/
+                                    (//go:build ignore), a script runs only
+                                    when you run it
   config GROUP key[:type][:flag][=value] ...
   config key[:type][:flag]=value    a group of the credentials file (or, with a
                                     value or type, a flat top-level key): a typed
@@ -116,6 +120,7 @@ names the other model: post:references is post_id.
   bogie g job send_welcome
   bogie g job daily_digest --every "0 9 * * *"
   bogie g seed demo_posts
+  bogie g script backfill_slugs
   bogie g config smtp address:req port:int=1025 username password:secret
   bogie g config support_email=help@example.com
   bogie g authentication secret
@@ -394,6 +399,11 @@ func generateIn(root string, args []string, out io.Writer) error {
 				}
 			}()
 			wires = nil
+		}
+	case "script":
+		files, err = generate.Script(name)
+		if err != nil {
+			return fmt.Errorf("generate script: %w", err)
 		}
 	case "seed":
 		files, wires, err = generate.Seed(module, name)

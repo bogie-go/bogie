@@ -10,8 +10,7 @@ require (
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/onsi/ginkgo/v2 v2.33.1
 	github.com/onsi/gomega v1.44.0
-	github.com/pressly/goose/v3 v3.27.3
-	github.com/traefik/yaegi v0.16.3{{if .Jobs}}
+	github.com/pressly/goose/v3 v3.27.3{{if .Jobs}}
 	github.com/riverqueue/river v0.48.0
 	github.com/riverqueue/river/riverdriver/riverpgxv5 v0.48.0{{end}}
 )
@@ -21,14 +20,12 @@ require (
 // that drifts from what the binary embeds or what the committed models
 // were generated with.
 //
-// yaegi is the interpreter behind `bogie console`. It is a tool, not an
-// import: no package of the app imports it, so the binary that is built and
-// deployed never links it. Only the console host `bogie console` generates
-// under .bogie/console (gitignored, kept out of the image) does.
+// The interpreter and line editor behind `bogie console` are not here: the
+// console host is a module of its own under .bogie/ (see bogie console), so
+// nothing in this go.mod can drag them into the deployed binary.
 tool (
 	github.com/air-verse/air
 	github.com/bogie-go/credentials/cmd/credentials
 	github.com/pressly/goose/v3/cmd/goose
 	github.com/sqlc-dev/sqlc/cmd/sqlc
-	github.com/traefik/yaegi/cmd/yaegi
 )

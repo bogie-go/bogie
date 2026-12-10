@@ -39,8 +39,9 @@ database:
     > s.ListPosts(ctx, 20)
 
 The interpreter (yaegi) lacks inferred generic calls and most of `slices` and
-`maps`; for real Go with the same names, write a file and run
-`bogie runner FILE`. Both generate what they need under `.bogie/`, which is
+`maps`; for real Go with the same names, write a script and run it:
+`bogie g script NAME`, then `bogie runner script/NAME.go` (`script/` is
+invisible to `go build ./...`, `go vet` and the linters; see script/README.md). Both generate what they need under `.bogie/`, which is
 gitignored and not part of the image.
 
 ## Your own Postgres, without Docker

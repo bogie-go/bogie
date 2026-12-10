@@ -21,7 +21,7 @@ and nothing else.
     make server         run the HTTP server (go run . serve); migrates at boot
     bogie server        the same, with live reload in development (Air)
     bogie console       a Go prompt with ctx, s (the store) and models loaded (bogie c)
-    bogie runner FILE   run a Go file with those same names, compiled
+    bogie runner FILE   run a Go file (script/NAME.go; bogie g script NAME) with those same names, compiled
     make test           go test -p 1 -race -cover ./...
     make lint           gofmt check, go vet, golangci-lint
     bin/ci              every check, run locally; green ends with gh signoff
@@ -106,6 +106,8 @@ nobody's secrets and can never open the development database.
       sqlc/                      sqlc's generated queries (*.sql.go, make sqlc); never edited
       adapter/                   package adapter: the Store between app/models and sqlc
                                  (validation, row <-> models); `bogie g model` writes it
+    script/                      one-off Go scripts for `bogie runner`; `//go:build ignore`
+                                 keeps them out of build, vet, test and lint
     public/                      404.html · 500.html, go:embedded
     lib/logger/
     test/                        what tests share: testdb (a clean test database),
@@ -498,8 +500,23 @@ bogie console` is a script, and it exits 1 if any line failed. The
 interpreter cannot do inferred generic calls, most of `slices` and `maps`,
 `min`/`max` or range-over-func; when a line needs one, put it in a file and
 run `bogie runner FILE`, which compiles it as real Go with the same names
-(`ctx`, `s`, `q`, `db`) already declared. A file is either statements (return an
-error to fail) or declarations with a `func run() error`:
+(`ctx`, `s`, `q`, `db`) already declared. Keep such files in `script/`:
+
+    bogie g script backfill_slugs
+    bogie runner script/backfill_slugs.go
+
+`bogie g script NAME` writes `script/NAME.go` with a `//go:build ignore` line
+(so `go build ./...`, `go vet ./...`, `go test ./...` and golangci-lint skip
+it, as they skip a `go generate` helper), a `package main` line (so `gofmt -l .`
+can read it) and a `func run() error` to fill in; `bogie d script NAME` removes
+it. Never save a script in the app root or a package directory: a loose `.go`
+file there breaks `go build`. The runner accepts a file anywhere, `/tmp/x.go`
+included, and a file there may leave out the package clause and be plain
+statements (return an error to fail); one in `script/` is declarations:
+
+    //go:build ignore
+
+    package main
 
     func run() error {
         posts, err := s.ListPosts(ctx, 20)
@@ -507,9 +524,15 @@ error to fail) or declarations with a `func run() error`:
         return err
     }
 
-Both live in `.bogie/`, which is gitignored and kept out of the image; yaegi
-is pinned as a `tool` in `go.mod` and no package of the app imports it, so the
-deployed binary never links it. Both boot through `app.Boot` in `app/boot.go`,
+Both live in `.bogie/`, which is gitignored and kept out of the image. The
+console's interpreter and line editor are pinned in `.bogie/console/go.mod`, a
+module of its own, not in this `go.mod`, so the deployed binary never links
+them. At a terminal the console recalls earlier lines with Up and Down (kept in
+`.bogie/console_history`), edits with Left, Right, Ctrl-A and Ctrl-E, and
+colors Go as you type; piped, redirected or with `NO_COLOR` set it prints plain
+text. It starts quietly (a `Loading development environment` line, and a note
+only when migrations were applied); `help` explains each name with an example,
+and `exit`, `quit` or Ctrl-D leaves. Both boot through `app.Boot` in `app/boot.go`,
 the same start-up the server uses, which applies pending migrations when
 `migrate_at_boot` is on.
 

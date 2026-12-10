@@ -117,9 +117,15 @@ generated app's `.golangci.yml`, which bin/ci enforces.
   §12.14, issue #48): `bogie console`/`c` interprets with yaegi v0.16.3 behind
   an `Evaluator` interface; `bogie runner FILE` compiles the same names as real
   Go. Both generate a dev-only host under the app's gitignored `.bogie/` and
-  boot through `app.Boot` (`app/boot.go`), which the server uses too. yaegi is a
-  `tool` in the app's `go.mod`, never imported by the app, so it is never
-  linked into a deployed binary. The store API is untouched.
+  boot through `app.Boot` (`app/boot.go`), which the server uses too. The host
+  is a nested module (`.bogie/console/go.mod`, replacing the app with `../..`)
+  that pins yaegi and the line editor reeflective/readline (history in
+  `.bogie/console_history`, colors from a small `go/scanner` highlighter, both
+  off unless stdin and stdout are terminals and `NO_COLOR` is empty), so the
+  app's `go.mod` never mentions either and they are never linked into a
+  deployed binary. Scripts for the runner live in `script/` (`//go:build
+  ignore` + `package main`; `bogie g script NAME`), never the app root. The
+  store API is untouched.
 - **No telemetry.** MIT, single maintainer.
 
 ## The six rules the generated app enforces

@@ -2,8 +2,10 @@ package commands
 
 import (
 	"bytes"
+	"fmt"
 	"go/parser"
 	"go/token"
+	"os"
 	"strings"
 	"testing"
 )
@@ -115,5 +117,52 @@ func TestRunnerNeedsAFileAndAnApp(t *testing.T) {
 	}
 	if err := Runner([]string{"no-such-file.go"}, &out); err == nil {
 		t.Error("a missing file ran")
+	}
+}
+
+func TestWrapScriptIgnoresTheBuildHeaderOfAFileInScript(t *testing.T) {
+	// What bogie g script writes: a constraint, a package clause, run.
+	decl := "//go:build ignore\n\npackage main\n\nfunc run() error {\n\tfmt.Println(1)\n\treturn nil\n}\n"
+	// The same header over statements, as a hand-made file might have it.
+	stmts := "//go:build ignore\n\nfmt.Println(1)\n"
+	for name, src := range map[string]string{"declarations": decl, "statements": stmts} {
+		out, err := wrapScript(src, "script/x.go", "example.com/blog")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		parses(t, out)
+		if strings.Contains(out, "go:build") {
+			t.Errorf("%s: the constraint reached the wrapper:\n%s", name, out)
+		}
+		if got := lineOf(t, out, "script/x.go", "fmt.Println(1)"); got != strings.Count(src[:strings.Index(src, "fmt.Println(1)")], "\n")+1 {
+			t.Errorf("%s: fmt.Println(1) is on line %d of the wrapper, not where the file has it", name, got)
+		}
+	}
+}
+
+// The console's prompt goes to stdout and its errors to stderr; both must
+// reach the terminal in the order they were written. That holds only when the
+// child writes straight to the same file, not to a pipe a goroutine copies from.
+func TestRunChildKeepsStdoutAndStderrInOrder(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = f, f
+	defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
+
+	script := "for i in 1 2 3 4 5 6 7 8; do echo out$i; echo err$i >&2; done"
+	if err := runChild(t.TempDir(), []string{"sh", "-c", script}, "test", false); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(f.Name())
+	var want strings.Builder
+	for i := 1; i <= 8; i++ {
+		fmt.Fprintf(&want, "out%d\nerr%d\n", i, i)
+	}
+	if string(got) != want.String() {
+		t.Errorf("stdout and stderr interleaved out of order:\n%s", got)
 	}
 }

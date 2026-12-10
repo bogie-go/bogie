@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -72,12 +73,22 @@ func writeIfChanged(path string, content []byte) error {
 // runChild runs argv in dir with the terminal attached and returns its exit
 // status as an ExitError. Ctrl-C reaches the child on its own, as part of the
 // terminal's process group; this process ignores it so it is still here to
-// clean up afterwards.
-func runChild(dir string, argv []string, name string) error {
+// clean up afterwards. viaGoRun says argv is a `go run`, whose stderr gets the
+// "exit status" line filtered out.
+func runChild(dir string, argv []string, name string, viaGoRun bool) error {
+	// go run adds an "exit status N" line of its own, which the filter drops.
+	// The console host is not go run, so it keeps the real stderr (below).
+	var stderr io.Writer = goRunStderr{os.Stderr}
+	if !viaGoRun {
+		// Handed over as the terminal itself, not through a pipe and a copying
+		// goroutine: an error written to stderr and the next prompt written to
+		// stdout then reach the screen in the order the program wrote them.
+		stderr = os.Stderr
+	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Stdin, cmd.Stdout = os.Stdin, os.Stdout
-	cmd.Stderr = goRunStderr{os.Stderr}
+	cmd.Stderr = stderr
 
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt)

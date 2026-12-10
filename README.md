@@ -179,8 +179,8 @@ One command surface, spelled the same everywhere:
 | `bogie db:migrate`, `db:rollback`, `db:seed` | run by the app's own binary |
 | `bogie db:status` | host, port, database, Postgres version, latest goose migration and how many are pending, and how many tables; read-only, same settings as `bogie server` |
 | `bogie credentials:edit` | an encrypted file, key never committed |
-| `bogie console` (`bogie c`) | a Go prompt (yaegi) with `ctx`, `s` (the store), `models`, and raw `q` / `db` loaded; state carries across lines, and piped lines run as a script |
-| `bogie runner FILE.go` | a Go file run against the same boot and the same names, compiled with `go run`: real Go, generics included. Statements, or a `func run() error` |
+| `bogie console` (`bogie c`) | a Go prompt (yaegi) with `ctx`, `s` (the store), `models`, and raw `q` / `db` loaded; state carries across lines, and piped lines run as a script. Quiet start (`Loading development environment …`), a `blog(dev):001>` prompt, `help`, `exit`. At a terminal: Up/Down history kept in `.bogie/console_history`, Left/Right, Ctrl-A/Ctrl-E, and Go colored as you type (`NO_COLOR` turns the colors off; piped output is always plain) |
+| `bogie g script NAME`, `bogie runner script/NAME.go` | a Go file in `script/` (`//go:build ignore`, so `go build ./...`, `go vet` and the linters skip it) run against the same boot and names, compiled with `go run`: real Go, generics included. Any file runs, anywhere: statements, or a `func run() error` |
 | `bogie s`, `bogie t`, `bin/ci` | serve with live reload, test, and the whole pipeline |
 
 Every new app also ships:

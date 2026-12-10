@@ -1031,3 +1031,17 @@ func TestMergeViews(t *testing.T) {
 		t.Errorf("no time import added: %v\n%s", err, bare)
 	}
 }
+
+func TestScript(t *testing.T) {
+	files, err := Script("backfill_slugs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "script_backfill_slugs", files)
+}
+
+func TestScriptBadName(t *testing.T) {
+	if _, err := Script("BackfillSlugs"); err == nil {
+		t.Error("an upper-case script name was accepted")
+	}
+}

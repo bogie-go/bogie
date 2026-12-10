@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bogie-go/bogie/templates"
 )
 
 // consoleApp is the least of an app the key reads.
@@ -36,7 +38,7 @@ func consoleApp(t *testing.T) string {
 
 func key(t *testing.T, root string) string {
 	t.Helper()
-	k, err := symbolsKey(root, "blog")
+	k, err := symbolsKey(root, "blog", "module bogie.local/console\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,12 +86,6 @@ func TestConsoleExplainsWhatAnOlderAppLacks(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "app:update") {
 		t.Errorf("no app/boot.go: err = %v, want it to point at bogie app:update", err)
 	}
-
-	edit(t, root, "app/boot.go", "package app\n")
-	err = Console(nil, &out)
-	if err == nil || !strings.Contains(err.Error(), "go get -tool") {
-		t.Errorf("no yaegi: err = %v, want the command that adds it", err)
-	}
 }
 
 func TestSymbolPackagesAreTheAppsOwnPlusWhatTheirTypesNeed(t *testing.T) {
@@ -117,5 +113,82 @@ func TestDevTemplatesRenderToGo(t *testing.T) {
 		if !strings.Contains(string(out), `"example.com/blog/app"`) {
 			t.Errorf("%s does not boot through the app's own package", name)
 		}
+	}
+}
+
+// The line editor and the interpreter are pinned in the host's go.mod, which
+// replaces the app with the working tree; the app's own go.mod never has them.
+func TestHostGoModPinsWhatOnlyTheConsoleNeeds(t *testing.T) {
+	root := consoleApp(t)
+	out, err := hostGoMod(root, Settings{Name: "blog", Module: "example.com/blog"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(out)
+	for _, want := range []string{
+		"go 1.26\n",
+		"example.com/blog v0.0.0",
+		"replace example.com/blog => ../..",
+		"github.com/reeflective/readline " + readlineVersion,
+		"github.com/traefik/yaegi " + yaegiVersion,
+		"tool github.com/traefik/yaegi/cmd/yaegi",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("host go.mod lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestAppGoModDoesNotMentionTheConsoleLibraries(t *testing.T) {
+	src, err := templates.App.ReadFile("app/go.mod.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lib := range []string{"yaegi", "readline", "liner", "chroma"} {
+		if strings.Contains(string(src), lib) {
+			t.Errorf("the app's go.mod template mentions %s: the console's libraries belong to the host module", lib)
+		}
+	}
+}
+
+// Start-up is quiet, like a Rails console: the host boots with no
+// configuration summary and its own logger, and reports only what a person
+// needs (the opening line, migrations applied).
+func TestConsoleHostBootsQuietly(t *testing.T) {
+	out, err := renderDev("console_main.go.tmpl", Settings{Name: "blog", Module: "example.com/blog"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(out)
+	for _, want := range []string{
+		"app.Boot(ctx, nil, app.WithLogger(log))",
+		`"Loading %s environment (Bogie %s, blog)\n"`,
+		`Type "help" for help.`,
+		"slog.LevelWarn",
+		`Label: "blog(" + EnvShort(core.Config.Env) + ")"`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the host lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"configOut", "os.Stderr, interactive", "PrintTo", "Interpreted by yaegi"} {
+		if strings.Contains(src, bad) {
+			t.Errorf("the host still has %q: start-up is not quiet", bad)
+		}
+	}
+}
+
+func TestBootTakesALoggerOption(t *testing.T) {
+	src, err := templates.App.ReadFile("app/app/boot.go.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "func WithLogger(") || !strings.Contains(string(src), "opts ...BootOption") {
+		t.Error("app.Boot has no logger option")
+	}
+	// The server's call is untouched: the configuration summary, the default logger.
+	app, _ := templates.App.ReadFile("app/app/application.go.tmpl")
+	if !strings.Contains(string(app), "Boot(ctx, os.Stderr)") {
+		t.Error("the server no longer boots with the configuration summary")
 	}
 }

@@ -12,7 +12,9 @@ config/credentials/*.key
 
 bin/
 tmp/
-# The console and runner are development tools; the image never carries them.
+# The console and runner are development tools; the image never carries them
+# or the scripts in script/.
 .bogie/
+script/
 .git/
 .kamal/
