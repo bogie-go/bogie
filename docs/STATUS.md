@@ -252,7 +252,12 @@ pushing; on a clean tree a green run signs off the commit.
   terminal that does not answer it would hang the prompt; piped, `TERM=dumb`
   and non-TTY runs never use it. `bin/ci` has a "console, runner" step
   (including a pseudo-terminal session when python3 exists); like the
-  live-reload step it needs the app's Postgres. That step generates its model
+  live-reload step it needs the app's Postgres. An "Old apps" step makes a
+  v1.0.0 app and an a160fb9 app with `go run bogie@VERSION new` (module proxy,
+  as `app:update` itself needs), runs `app:update` (and `--pretend`, and a
+  second run), then a create/get/list console session and a runner script in
+  `script/`. `app:update` also adds a `.bogie/` ignore line where the merge left
+  none and removes yaegi from `go.mod` (DESIGN §5a). That step generates its model
   first and then drops and re-prepares the development database: the
   generators step leaves a migration stamped 2099 behind, and a model generated
   after it would otherwise be "out of order" and boot would refuse it.

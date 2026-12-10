@@ -43,7 +43,9 @@ process in a second terminal: `bogie worker`, which reloads the same way.{{end}}
 app to its layout with `bogie app:update`, a three-way merge of the files the
 templates produce against the version `bogie.toml` records; your edits and
 everything the generators wrote are kept, and a real overlap leaves conflict
-markers.
+markers. For the console and runner it also brings an older app `app/boot.go`,
+`script/`, the `.bogie/` lines in `.gitignore` and `.dockerignore`, and takes
+yaegi out of `go.mod` if an early console release put it there.
 
 CI runs here, not on a hosted runner: `bin/ci` is the whole pipeline, and a green run on a clean tree records a signoff
 status on the commit. Run it before you push. Add a new check as one line at

@@ -34,6 +34,11 @@ templates never produced are not touched: everything bogie g and you wrote
 is safe by construction. Afterwards bogie.toml records the new version,
 the credentials module is raised if the app's is older, go mod tidy runs, and bogie doctor checks the markers.
 
+For the console and runner it also adds a .bogie/ line to .gitignore and
+.dockerignore when the merge left none, and removes yaegi (its require, its tool
+line) from go.mod, where an early console release put it. Both are reported as
+insert and remove lines, and --pretend writes neither.
+
 Moving across v0.5.0, which moved the app's layers, prints a warning first
 (also with --pretend): the per-file merge cannot follow that move.
 
@@ -184,6 +189,9 @@ func Update(args []string, out io.Writer) error {
 		say("%12s  %s\n", r.op, r.path)
 		if r.op == opConflict {
 			conflicts++
+			if r.path == "app/application.go" {
+				say("%12s  app/application.go: NewApplication starts with `core, err := Boot(ctx, os.Stderr)` (see app/boot.go), which `bogie console` and `bogie runner` share; resolve the markers to that\n", "hint")
+			}
 		}
 		if !write || r.content == nil {
 			continue
@@ -199,6 +207,14 @@ func Update(args []string, out io.Writer) error {
 		if err := os.WriteFile(abs, r.content, mode); err != nil {
 			return err
 		}
+	}
+	// What the console and runner need that a merge cannot make (update_console.go):
+	// the dev directory ignored by git and docker, whatever the user did to
+	// those files, and yaegi out of go.mod. Planned against the app as the
+	// merge leaves it, so --pretend reports the same as a real run, and a line
+	// the merge already added is not added twice.
+	if err := consoleEdits(root, results, ours, write, say); err != nil {
+		return err
 	}
 	if !write {
 		warnStale()

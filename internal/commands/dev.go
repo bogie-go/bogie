@@ -35,8 +35,23 @@ func devApp(command string) (root string, settings Settings, err error) {
 	if err != nil {
 		return "", Settings{}, err
 	}
-	if _, err := os.Stat(filepath.Join(root, bootFile)); err != nil {
+	boot, err := os.ReadFile(filepath.Join(root, bootFile))
+	if err != nil {
 		return "", Settings{}, fmt.Errorf("%s: this app has no %s, the start-up the server, runner and console share; run bogie app:update first", command, bootFile)
+	}
+	// The host the console builds calls app.WithLogger; an app.Boot from the
+	// first console release has no options.
+	if command == "console" && !strings.Contains(string(boot), "func WithLogger(") {
+		return "", Settings{}, fmt.Errorf("console: %s predates the console's quiet start-up (no WithLogger); run bogie app:update first", bootFile)
+	}
+	if hasConflictMarkers(boot) {
+		return "", Settings{}, fmt.Errorf("%s: %s has conflict markers; resolve them first (bogie app:update left them)", command, bootFile)
+	}
+	// What the host imports: the layers v0.5.0 introduced.
+	for _, dir := range []string{"app/models", "db/adapter", "db/sqlc"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(dir))); err != nil {
+			return "", Settings{}, fmt.Errorf("%s: this app has no %s; it predates the v0.5.0 layout, see bogie app:update", command, dir)
+		}
 	}
 	return root, settings, nil
 }

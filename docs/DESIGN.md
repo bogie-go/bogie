@@ -642,6 +642,32 @@ rather than merged, the marker is rewritten, and the credentials file and
 key are never looked at. A `+dirty` recorded version cannot be served by any
 proxy, and the command says so and reports two-way without writing.
 
+**The console and runner (2026-12-10, §12.14).** The merge alone brings an
+old app most of the way: for a v1.0.0 app it `create`s `app/boot.go` and
+`script/README.md`, merges `app/application.go` onto `Boot`, and updates
+`.gitignore`, `.dockerignore`, `AGENTS.md` and `README.md`; for an app from
+the first console commit (a160fb9) it replaces `app/boot.go` (gaining
+`WithLogger`) and adds `script/`. Two things a merge cannot do are done by
+targeted edits (`internal/commands/update_console.go`), after the merge, in
+the same report vocabulary and under `--pretend`: **(1)** `.gitignore` and
+`.dockerignore` get a `.bogie/` line when, once the merge is applied, they
+still have none (any of `/.bogie/`, `.bogie/`, `/.bogie`, `.bogie` counts, so
+the user's spelling is kept and a run twice adds nothing; a missing file is not
+created and one with conflict markers is not touched); **(2)** `go.mod`, which
+is never merged, loses yaegi: its `require` line and its `tool` line, in
+block or one-line form, and the comment a160fb9 wrote about it, replaced by
+the current wording; everything else in the file is byte for byte as it was.
+It stays, with a `skip` line, if the app's own code imports yaegi. Line edits,
+not `x/mod/modfile`, since the tool has no dependency on it and the existing
+`go.mod` handling here is lines too; `go mod tidy` then drops yaegi's
+transitive modules from `go.sum`. If the merge leaves `app/application.go` in
+conflict the report adds a hint naming what `NewApplication` must start with.
+Nothing is written when base cannot be rendered (offline, or a `+dirty`
+recorded version), as before. Separately, `bogie console` checks its
+prerequisites before building and names the fix: no `app/boot.go`, a `Boot`
+without `WithLogger`, conflict markers in it, or an app from before the v0.5.0
+layout all say `run bogie app:update` (or point at the upgrade guide).
+
 **When.** Two prerequisites landed in M5 before the tag, or the first upgrade
 would have been impossible: the tool's version comes from the build, not a constant; and
 `bogie.toml` records that exact version, not a separate layout number. One

@@ -124,8 +124,10 @@ generated app's `.golangci.yml`, which bin/ci enforces.
   off unless stdin and stdout are terminals and `NO_COLOR` is empty), so the
   app's `go.mod` never mentions either and they are never linked into a
   deployed binary. Scripts for the runner live in `script/` (`//go:build
-  ignore` + `package main`; `bogie g script NAME`), never the app root. The
-  store API is untouched.
+  ignore` + `package main`; `bogie g script NAME`), never the app root.
+  `bogie app:update` brings an older app up to date for both (boot.go, script/,
+  the `.bogie/` ignore lines, yaegi out of go.mod; DESIGN §5a). The store API is
+  untouched.
 - **No telemetry.** MIT, single maintainer.
 
 ## The six rules the generated app enforces
