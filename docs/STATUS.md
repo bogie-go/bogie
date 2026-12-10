@@ -18,7 +18,7 @@ state.
 | `model:sync` and `:null`: follow a hand-written migration into the model, queries, store and factory | **done** 2026-10-29, v0.6.0 (2026-10-30), fixed in v0.6.1; DESIGN §5b |
 | Authorization, status and schedules: `g policy`, `g scaffold --policy`, the token `role` claim and `MintFor`, `db:status`, `g job --every` | **done**, v0.7.0 (2026-11-13) |
 | v1.0.0: the first stable release and the 1.x compatibility promise | **v1.0.0 tagged 2026-11-14**: #41, #42 and #43 merged 2026-11-13; release notes in `docs/release-notes/v1.0.0.md` |
-| `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, unreleased; DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
+| `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, PR #49; release v1.1.0 prepared, tag not cut yet, notes in `docs/release-notes/v1.1.0.md`; DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
 
 ## What works today
 
@@ -145,6 +145,15 @@ v0.7.0, which `app:update` does not move onto `MintFor`, `Claims.Role` or
 breaks it waits for 2.0. The bogie-go.com version-bump PR merges after the
 tag exists.
 
+## v1.1.0
+
+Prepared, not tagged yet; the notes are `docs/release-notes/v1.1.0.md`. What
+it adds since v1.0.1: `bogie console` (`bogie c`), `bogie runner`, `bogie g
+script` and `d script`, and `app/boot.go`, the start-up the server, the runner
+and the console share (#49, issue #48); #50 only fixes the repository's own
+`bin/ci`. Everything is an optional command or file, so the 1.x compatibility
+promise holds. `bogie app:update` brings an older app up to date (DESIGN §5a).
+
 ## Setting up a new machine
 
 1. Go 1.26 or newer (`mise use go@latest` or the installer). The tool itself
@@ -239,7 +248,8 @@ pushing; on a clean tree a green run signs off the commit.
   `bogie-go/bogie-go.com` repo, `main` at the root, plain HTML, DNS at
   GoDaddy. Edit `index.html` there and push. In M5 it gets a `go-import`
   meta tag so `bogie-go.com/bogie` can be the vanity import path.
-- **Console and runner (#48), built 2026-12-10, not yet released.** What to
+- **Console and runner (#48), built 2026-12-10; release v1.1.0 prepared (notes in
+  `docs/release-notes/v1.1.0.md`), tag not cut yet.** What to
   watch: yaegi v0.16.3 is a Go 1.21-era interpreter and the gap widens with
   each Go release (`help` and the error hints send people to `bogie
   runner`); swap it behind `Evaluator` when yaegi v2 or ixgo can import the
