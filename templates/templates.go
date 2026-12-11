@@ -17,12 +17,12 @@ var App embed.FS
 
 // Dev is what `bogie runner` and `bogie console` generate inside an app,
 // under .bogie/, while they work: the runner's wrapper and the console host.
-// console/repl.go, console/highlight.go and console/help.go are the console's
-// loop, its colors and its help text, kept as plain Go in their own package so the tool's tests run them;
+// console/repl.go, highlight.go, help.go and sqllog.go are the console's
+// loop, its colors, its help text and its SQL log, kept as plain Go in their own package so the tool's tests run them;
 // the console copies them beside the host with the package clause changed to
 // main. Neither is ever part of the app proper.
 //
-//go:embed dev console/repl.go console/highlight.go console/help.go
+//go:embed dev console/repl.go console/highlight.go console/help.go console/sqllog.go
 var Dev embed.FS
 
 // mascot is Bogie's mascot, a gopher and a red gem sharing a mine cart,

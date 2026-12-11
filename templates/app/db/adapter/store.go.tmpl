@@ -10,6 +10,7 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,10 +24,31 @@ type Store struct {
 	q    *sqlc.Queries
 }
 
+// OpenOption changes how Open connects.
+type OpenOption func(*openOptions)
+
+type openOptions struct {
+	queryLog func(sql string, args []any, d time.Duration, err error)
+}
+
+// WithQueryLog reports every statement the Store runs, once it has finished:
+// the SQL as sent, its bound arguments, how long it took and the error it
+// ended with (nil on success). It is for `bogie console`, which prints them.
+// The callback is plain Go so nothing above this package needs pgx; it runs on
+// the goroutine that ran the query, so it must be quick and safe to call
+// concurrently. Without it Open takes the plain path, with no tracer at all.
+func WithQueryLog(fn func(sql string, args []any, d time.Duration, err error)) OpenOption {
+	return func(o *openOptions) { o.queryLog = fn }
+}
+
 // Open connects and verifies the database is reachable, so a bad URL fails at
 // boot rather than on the first request.
-func Open(ctx context.Context, databaseURL string) (*Store, error) {
-	pool, err := pgxpool.New(ctx, databaseURL)
+func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
+	var o openOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	pool, err := newPool(ctx, databaseURL, o)
 	if err != nil {
 		return nil, fmt.Errorf("store: open database: %w", err)
 	}
@@ -35,6 +57,44 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 		return nil, fmt.Errorf("store: ping database: %w", err)
 	}
 	return &Store{pool: pool, q: sqlc.New(pool)}, nil
+}
+
+// newPool is pgxpool.New, plus a tracer on every connection when a query log
+// was asked for.
+func newPool(ctx context.Context, databaseURL string, o openOptions) (*pgxpool.Pool, error) {
+	if o.queryLog == nil {
+		return pgxpool.New(ctx, databaseURL)
+	}
+	cfg, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ConnConfig.Tracer = queryTracer{log: o.queryLog}
+	return pgxpool.NewWithConfig(ctx, cfg)
+}
+
+// queryTracer is the pgx.QueryTracer behind WithQueryLog. It carries the
+// statement from start to end in the context pgx hands back.
+type queryTracer struct {
+	log func(sql string, args []any, d time.Duration, err error)
+}
+
+type queryStart struct {
+	sql  string
+	args []any
+	at   time.Time
+}
+
+type queryStartKey struct{}
+
+func (t queryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, queryStartKey{}, queryStart{sql: data.SQL, args: data.Args, at: time.Now()})
+}
+
+func (t queryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if st, ok := ctx.Value(queryStartKey{}).(queryStart); ok {
+		t.log(st.sql, st.args, time.Since(st.at), data.Err)
+	}
 }
 
 // Close releases the pool.

@@ -16,7 +16,7 @@ import (
 	"github.com/bogie-go/bogie/templates"
 )
 
-const consoleUsage = `Usage: bogie console [--echo]      (alias: bogie c)
+const consoleUsage = `Usage: bogie console [--echo] [--sql | --no-sql]      (alias: bogie c)
 
 An interactive Go prompt with the app loaded: ctx, s (the store), q (the sqlc
 queries), db (the pool) and the models package. State carries across lines.
@@ -34,6 +34,18 @@ or a test:
 
 It exits 1 when any line failed. --echo repeats each input line before its
 result, for a transcript.
+
+At a terminal the SQL each query runs is printed to stderr as it finishes, as a
+Rails console does, with its duration and arguments:
+
+      ListPosts (1.2ms)  SELECT id, title FROM posts LIMIT $1  [20]
+
+--no-sql starts without it and --sql turns it on for piped input (default off,
+so a script's stderr stays its own); both is an error. At the prompt, sql shows
+whether it is on and sql off and sql on switch it. In production the arguments
+are replaced by [redacted]. The store's queries need an app/boot.go with
+WithQueryLog; for an older app, bogie app:update adds it (q and db are logged
+regardless).
 
 At a terminal the line is editable: Up and Down recall earlier lines (kept in
 .bogie/console_history across sessions), Left and Right move, Ctrl-A and
@@ -75,16 +87,56 @@ func Console(args []string, out io.Writer) error {
 			return nil
 		}
 	}
+	if err := checkSQLFlags(args); err != nil {
+		return err
+	}
 	root, settings, err := devApp("console")
 	if err != nil {
 		return err
 	}
 	host := filepath.Join(root, devDir, "console")
-	if err := buildConsoleHost(root, host, settings, out); err != nil {
+	boot, err := os.ReadFile(filepath.Join(root, bootFile))
+	if err != nil {
+		return err
+	}
+	if err := buildConsoleHost(root, host, hostData{Settings: settings, QueryLog: bootHasQueryLog(boot)}, out); err != nil {
 		return err
 	}
 	argv := append([]string{filepath.Join(host, "host"), "-bogie-version", Version()}, args...)
 	return runChild(root, argv, "console", false)
+}
+
+// hostData is what console_main.go.tmpl is rendered with.
+type hostData struct {
+	Settings
+	// QueryLog is whether the app's boot.go has WithQueryLog: the host is
+	// compiled against it, so an app from v1.1.0 gets a host that does not
+	// call it (and whose `s` queries are therefore not logged).
+	QueryLog bool
+}
+
+// bootHasQueryLog reports whether boot (the app's app/boot.go) can log the
+// store's queries.
+func bootHasQueryLog(boot []byte) bool {
+	return strings.Contains(string(boot), "func WithQueryLog(")
+}
+
+// checkSQLFlags fails early, before a host build, when --sql and --no-sql are
+// both given; the host checks again for itself.
+func checkSQLFlags(args []string) error {
+	var on, off bool
+	for _, a := range args {
+		switch strings.TrimLeft(a, "-") {
+		case "sql":
+			on = true
+		case "no-sql":
+			off = true
+		}
+	}
+	if on && off {
+		return errors.New("console: --sql and --no-sql contradict each other: give one")
+	}
+	return nil
 }
 
 // symbolPackages are the import paths the console can call: what a session
@@ -188,10 +240,11 @@ func goHost(dir string, args ...string) error {
 // binary. The host is a module of its own (so the line editor and the
 // interpreter are pinned in .bogie/, not in the app's go.mod), and the app is
 // a `replace` away on disk.
-func buildConsoleHost(root, host string, settings Settings, out io.Writer) error {
+func buildConsoleHost(root, host string, data hostData, out io.Writer) error {
+	settings := data.Settings
 	say := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
 
-	main, err := renderDev("console_main.go.tmpl", settings)
+	main, err := renderDev("console_main.go.tmpl", data)
 	if err != nil {
 		return err
 	}
@@ -203,7 +256,7 @@ func buildConsoleHost(root, host string, settings Settings, out io.Writer) error
 		return err
 	}
 	// The loop and its colors are packages in the tool's tests and package main here.
-	for _, name := range []string{"repl.go", "highlight.go", "help.go"} {
+	for _, name := range []string{"repl.go", "highlight.go", "help.go", "sqllog.go"} {
 		src, err := templates.Dev.ReadFile("console/" + name)
 		if err != nil {
 			return err

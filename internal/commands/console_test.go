@@ -103,7 +103,7 @@ func TestSymbolPackagesAreTheAppsOwnPlusWhatTheirTypesNeed(t *testing.T) {
 func TestDevTemplatesRenderToGo(t *testing.T) {
 	settings := Settings{Name: "blog", Module: "example.com/blog"}
 	for _, name := range []string{"console_main.go.tmpl", "runner_main.go.tmpl"} {
-		out, err := renderDev(name, settings)
+		out, err := renderDev(name, hostData{Settings: settings, QueryLog: true})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -155,13 +155,13 @@ func TestAppGoModDoesNotMentionTheConsoleLibraries(t *testing.T) {
 // configuration summary and its own logger, and reports only what a person
 // needs (the opening line, migrations applied).
 func TestConsoleHostBootsQuietly(t *testing.T) {
-	out, err := renderDev("console_main.go.tmpl", Settings{Name: "blog", Module: "example.com/blog"})
+	out, err := renderDev("console_main.go.tmpl", hostData{Settings: Settings{Name: "blog", Module: "example.com/blog"}, QueryLog: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	src := string(out)
 	for _, want := range []string{
-		"app.Boot(ctx, nil, app.WithLogger(log))",
+		"app.Boot(ctx, nil, app.WithLogger(log), app.WithQueryLog(qlog.Log))",
 		`"Loading %s environment (Bogie %s, blog)\n"`,
 		`Type "help" for help.`,
 		"slog.LevelWarn",
@@ -190,5 +190,78 @@ func TestBootTakesALoggerOption(t *testing.T) {
 	app, _ := templates.App.ReadFile("app/app/application.go.tmpl")
 	if !strings.Contains(string(app), "Boot(ctx, os.Stderr)") {
 		t.Error("the server no longer boots with the configuration summary")
+	}
+}
+
+// An app from v1.1.0 has no app.WithQueryLog, and the host is compiled
+// against its boot.go: the host must not name it, must say why `s` is not
+// logged, and must still log q and db.
+func TestConsoleHostWithoutQueryLogSkipsItAndSaysSo(t *testing.T) {
+	data := hostData{Settings: Settings{Name: "blog", Module: "example.com/blog"}}
+	out, err := renderDev("console_main.go.tmpl", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(out)
+	if _, err := parser.ParseFile(token.NewFileSet(), "main.go", out, 0); err != nil {
+		t.Fatalf("does not parse: %v", err)
+	}
+	if strings.Contains(src, "app.WithQueryLog(") {
+		t.Error("the host calls app.WithQueryLog, which an un-updated app lacks")
+	}
+	for _, want := range []string{"run bogie app:update", "poolTracer{log: qlog.Log}"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the host lacks %q", want)
+		}
+	}
+	// The two renderings differ, so go build sees the change and the cached
+	// binary is rebuilt when app:update adds WithQueryLog.
+	data.QueryLog = true
+	with, _ := renderDev("console_main.go.tmpl", data)
+	if string(with) == src {
+		t.Error("the host does not depend on QueryLog")
+	}
+}
+
+func TestBootHasQueryLogDetection(t *testing.T) {
+	v110, err := os.ReadFile("testdata/v1.1.0/boot.go.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bootHasQueryLog(v110) {
+		t.Error("v1.1.0's boot.go has no WithQueryLog")
+	}
+	cur, err := templates.App.ReadFile("app/app/boot.go.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bootHasQueryLog(cur) {
+		t.Error("the current boot.go template has no WithQueryLog")
+	}
+}
+
+func TestConsoleSQLFlagsBothIsAnError(t *testing.T) {
+	for _, args := range [][]string{{"--sql", "--no-sql"}, {"-no-sql", "--echo", "-sql"}} {
+		if err := checkSQLFlags(args); err == nil {
+			t.Errorf("%v: no error", args)
+		}
+	}
+	for _, args := range [][]string{nil, {"--sql"}, {"--no-sql", "--echo"}} {
+		if err := checkSQLFlags(args); err != nil {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}
+
+// What the host gets copied beside it must include the SQL log, and the
+// usage must name the flags.
+func TestConsoleCopiesTheSQLLogAndDocumentsItsFlags(t *testing.T) {
+	if _, err := templates.Dev.ReadFile("console/sqllog.go"); err != nil {
+		t.Errorf("sqllog.go is not embedded: %v", err)
+	}
+	for _, want := range []string{"--no-sql", "--sql", "sql off", "[redacted]"} {
+		if !strings.Contains(consoleUsage, want) {
+			t.Errorf("usage lacks %q", want)
+		}
 	}
 }

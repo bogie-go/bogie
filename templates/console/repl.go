@@ -70,6 +70,16 @@ type Session struct {
 	// Color paints the values the loop prints. Set only at a terminal, and
 	// never when NO_COLOR is (see Plan).
 	Color bool
+	// SQL is the switch behind the words sql, sql on and sql off. The loop
+	// answers them, like help. Nil when the host has no query log to switch;
+	// the word then says so.
+	SQL SQLSwitch
+}
+
+// SQLSwitch is the host's SQL log as the loop sees it. *SQLLog is one.
+type SQLSwitch interface {
+	On() bool
+	Set(on bool)
 }
 
 // Run reads lines until the input ends, evaluates each complete chunk and
@@ -97,6 +107,12 @@ loop:
 			switch strings.TrimSpace(line) {
 			case "exit", "quit", "exit()", "quit()":
 				break loop
+			case "sql", "sql on", "sql off":
+				if s.Echo {
+					_, _ = fmt.Fprintln(s.Out, "> "+line)
+				}
+				_, _ = fmt.Fprintln(s.Out, s.sqlCommand(strings.TrimSpace(line)))
+				continue
 			case "help", "help()":
 				if s.Echo {
 					_, _ = fmt.Fprintln(s.Out, "> "+line)
@@ -151,6 +167,23 @@ loop:
 		_, _ = fmt.Fprintln(s.Err, "error:", err)
 	}
 	return failed
+}
+
+// sqlCommand answers sql, sql on and sql off, and says what the state is now.
+func (s Session) sqlCommand(line string) string {
+	if s.SQL == nil {
+		return "sql logging: off (start with --sql)"
+	}
+	switch line {
+	case "sql on":
+		s.SQL.Set(true)
+	case "sql off":
+		s.SQL.Set(false)
+	}
+	if s.SQL.On() {
+		return "sql logging: on (sql off to stop)"
+	}
+	return "sql logging: off (sql on to start)"
 }
 
 // prompt is what to show before reading line n. With a Label it is

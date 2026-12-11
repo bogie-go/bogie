@@ -1367,6 +1367,29 @@ best metaphor for a scaffold, but a common word), **Ballast**, **Turnout**,
     - **Scripting.** Piped lines are evaluated in order and their values
       printed (`--echo` makes a transcript); the exit status is 1 when any
       line failed. `bin/ci` uses it.
+    - **The SQL that runs is printed, as in a Rails console** (2026-12-11).
+      The boundary stays: `db/adapter` has `Open(ctx, url, opts ...OpenOption)`
+      and `adapter.WithQueryLog(fn)`, a plain callback `(sql, args, duration,
+      err)` that attaches a pgx `QueryTracer` only when given (without it,
+      the old `pgxpool.New` path, no overhead, so the server and `bogie
+      runner` are unchanged); `app.WithQueryLog` forwards it from `Boot`. The
+      host, which may import pgx, puts its own tracer on the pool behind `q`
+      and `db`. Both feed `SQLLog` (`templates/console/sqllog.go`, stdlib
+      only, copied into the host like `repl.go`): one line per statement on
+      stderr, `  ListPosts (1.2ms)  SELECT ... LIMIT $1  [20]`, whitespace
+      collapsed, sqlc's `-- name:` comment as the label, long strings and blobs
+      cut to 40 characters, a failed statement followed by `  ERROR: ...`,
+      dimmed when the session has color. Start-up is never logged (the switch
+      is turned on after boot). It is on at a terminal and off when piped;
+      `--sql` and `--no-sql` override (both is an error) and `sql`, `sql on`,
+      `sql off` at the prompt toggle it, answered by the loop like `help`. In
+      production (`config.EnvProduction`) the arguments print as `[redacted]`.
+      A v1.1.0 app has no `app.WithQueryLog` and the host is compiled against
+      its `boot.go`, so `bogie console` looks for `func WithQueryLog(` there:
+      absent, the host omits it, says once at an interactive start that
+      `s` is not logged until `bogie app:update`, and still logs `q` and `db`.
+      `app:update` brings `app/boot.go` and `db/adapter/store.go` in by the
+      ordinary 3-way merge (tested against the v1.1.0 files).
 
 ---
 

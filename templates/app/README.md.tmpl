@@ -38,6 +38,10 @@ database:
     > post, err := s.CreatePost(ctx, models.Post{Title: "Hi"})
     > s.ListPosts(ctx, 20)
 
+At a terminal each query's SQL is printed as it runs, with its time and
+arguments (`ListPosts (1.2ms)  SELECT ... LIMIT $1  [20]`). `bogie console
+--no-sql` starts without it; `sql off` and `sql on` switch it at the prompt.
+
 The interpreter (yaegi) lacks inferred generic calls and most of `slices` and
 `maps`; for real Go with the same names, write a script and run it:
 `bogie g script NAME`, then `bogie runner script/NAME.go` (`script/` is
