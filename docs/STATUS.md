@@ -18,13 +18,13 @@ state.
 | `model:sync` and `:null`: follow a hand-written migration into the model, queries, store and factory | **done** 2026-10-29, v0.6.0 (2026-10-30), fixed in v0.6.1; DESIGN §5b |
 | Authorization, status and schedules: `g policy`, `g scaffold --policy`, the token `role` claim and `MintFor`, `db:status`, `g job --every` | **done**, v0.7.0 (2026-11-13) |
 | v1.0.0: the first stable release and the 1.x compatibility promise | **v1.0.0 tagged 2026-11-14**: #41, #42 and #43 merged 2026-11-13; release notes in `docs/release-notes/v1.0.0.md` |
-| `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, PR #49; release v1.1.0 prepared, tag not cut yet, notes in `docs/release-notes/v1.1.0.md`; DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
+| `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, PR #49; **v1.1.0 tagged 2026-12-11**, notes in `docs/release-notes/v1.1.0.md`; SQL query logging in the console is v1.1.1 (2026-12-11, #55, notes in `docs/release-notes/v1.1.1.md`); DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
 
 ## What works today
 
 Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
 `@main` for main, `go install .` from a clone. First release: v0.1.0,
-2026-10-03; latest: v1.0.0, 2026-11-14.
+2026-10-03; latest: v1.1.1, 2026-12-11.
 
     bogie new NAME [--module=PATH] [--id=bigint|uuid] [--jobs]
                                                  an empty service: it
@@ -148,9 +148,18 @@ v0.7.0, which `app:update` does not move onto `MintFor`, `Claims.Role` or
 breaks it waits for 2.0. The bogie-go.com version-bump PR merges after the
 tag exists.
 
+## v1.1.1
+
+Tagged 2026-12-11; the notes are `docs/release-notes/v1.1.1.md`. One change
+since v1.1.0: `bogie console` prints the SQL each query runs (#55), like a
+Rails console. It is on at a terminal and off when piped (`--sql`, `--no-sql`,
+`sql on|off` at the prompt), and arguments are redacted in production. An app
+from v1.1.0 runs `bogie app:update` to have the store (`s`) logged too; `q`
+and `db` are logged regardless. The 1.x compatibility promise holds.
+
 ## v1.1.0
 
-Prepared, not tagged yet; the notes are `docs/release-notes/v1.1.0.md`. What
+Tagged 2026-12-11; the notes are `docs/release-notes/v1.1.0.md`. What
 it adds since v1.0.1: `bogie console` (`bogie c`), `bogie runner`, `bogie g
 script` and `d script`, and `app/boot.go`, the start-up the server, the runner
 and the console share (#49, issue #48); #50 only fixes the repository's own
@@ -251,8 +260,8 @@ pushing; on a clean tree a green run signs off the commit.
   `bogie-go/bogie-go.com` repo, `main` at the root, plain HTML, DNS at
   GoDaddy. Edit `index.html` there and push. In M5 it gets a `go-import`
   meta tag so `bogie-go.com/bogie` can be the vanity import path.
-- **Console and runner (#48), built 2026-12-10; release v1.1.0 prepared (notes in
-  `docs/release-notes/v1.1.0.md`), tag not cut yet.** What to
+- **Console and runner (#48), built 2026-12-10; v1.1.0 tagged 2026-12-11 (notes in
+  `docs/release-notes/v1.1.0.md`), v1.1.1 adds SQL logging.** What to
   watch: yaegi v0.16.3 is a Go 1.21-era interpreter and the gap widens with
   each Go release (`help` and the error hints send people to `bogie
   runner`); swap it behind `Evaluator` when yaegi v2 or ixgo can import the
@@ -263,8 +272,8 @@ pushing; on a clean tree a green run signs off the commit.
   pins in `internal/commands/console.go`); the app's own `go.mod` has neither.
   reeflective asks the terminal for the cursor position as it draws, so a
   terminal that does not answer it would hang the prompt; piped, `TERM=dumb`
-  and non-TTY runs never use it. **SQL logging (2026-12-11, uncommitted on
-  `feat/console-sql-logging`, DESIGN §12.14):** `adapter.WithQueryLog` and
+  and non-TTY runs never use it. **SQL logging (2026-12-11, #55, v1.1.1, DESIGN
+  §12.14):** `adapter.WithQueryLog` and
   `app.WithQueryLog` in the app, `templates/console/sqllog.go` in the host;
   needs `bogie app:update` in a v1.1.0 app for `s` to be logged (q and db
   are logged regardless, and the console says so once). Checked against a
