@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"bytes"
+	"go/format"
 	"go/parser"
 	"go/token"
 	"os"
@@ -112,6 +114,27 @@ func TestDevTemplatesRenderToGo(t *testing.T) {
 		}
 		if !strings.Contains(string(out), `"example.com/blog/app"`) {
 			t.Errorf("%s does not boot through the app's own package", name)
+		}
+	}
+}
+
+// bin/ci runs gofmt over the generated app, including the rendered host, so
+// both variants of every dev template must come out gofmt-clean.
+func TestDevTemplatesRenderGofmtClean(t *testing.T) {
+	settings := Settings{Name: "blog", Module: "example.com/blog"}
+	for _, name := range []string{"console_main.go.tmpl", "runner_main.go.tmpl"} {
+		for _, queryLog := range []bool{true, false} {
+			out, err := renderDev(name, hostData{Settings: settings, QueryLog: queryLog})
+			if err != nil {
+				t.Fatalf("%s (QueryLog %v): %v", name, queryLog, err)
+			}
+			want, err := format.Source(out)
+			if err != nil {
+				t.Fatalf("%s (QueryLog %v) does not format: %v", name, queryLog, err)
+			}
+			if !bytes.Equal(out, want) {
+				t.Errorf("%s (QueryLog %v) is not gofmt-clean", name, queryLog)
+			}
 		}
 	}
 }

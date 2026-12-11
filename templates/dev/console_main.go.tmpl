@@ -72,7 +72,9 @@ func main() { os.Exit(run()) }
 // poolTracer is the pgx.QueryTracer on the console's own pool (q and db), the
 // counterpart of what app.WithQueryLog does for the store. It lives here, not
 // in the app, because only the host may import pgx for this.
-type poolTracer struct{ log func(sql string, args []any, d time.Duration, err error) }
+type poolTracer struct {
+	log func(sql string, args []any, d time.Duration, err error)
+}
 
 type tracedQuery struct {
 	sql  string
