@@ -65,6 +65,8 @@ There is no `.github/workflows`, by design (see DESIGN.md §8). **Run `bin/ci` b
 summary into the PR description. A failed run leaves the scaffolded app under
 `/tmp/tmp.*` so you can look at it. A green run removes it.
 
+Cutting a release is a separate checklist: [docs/RELEASING.md](docs/RELEASING.md).
+
 ## How the code is laid out
 
 ```
