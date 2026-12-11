@@ -34,8 +34,11 @@ Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
                                                  server and worker rebuild and restart
                                                  on save in development (Air, .air.toml);
                                                  production runs the compiled binary
-    bogie c | console [--echo]                   a Go prompt on yaegi v0.16.3 with ctx, s
-                                                 (the store), models, q, db loaded; piped
+    bogie c | console [--echo] [--sql|--no-sql]  a Go prompt on yaegi v0.16.3 with ctx, s
+                                                 (the store), models, q, db loaded; the
+                                                 SQL that runs is printed to stderr at a
+                                                 terminal (--sql piped, sql off at the
+                                                 prompt, args redacted in production); piped
                                                  lines run as a script (exit 1 if one
                                                  failed). At a terminal: history, emacs
                                                  keys, colors. Dev-only host in .bogie/console
@@ -260,7 +263,14 @@ pushing; on a clean tree a green run signs off the commit.
   pins in `internal/commands/console.go`); the app's own `go.mod` has neither.
   reeflective asks the terminal for the cursor position as it draws, so a
   terminal that does not answer it would hang the prompt; piped, `TERM=dumb`
-  and non-TTY runs never use it. `bin/ci` has a "console, runner" step
+  and non-TTY runs never use it. **SQL logging (2026-12-11, uncommitted on
+  `feat/console-sql-logging`, DESIGN §12.14):** `adapter.WithQueryLog` and
+  `app.WithQueryLog` in the app, `templates/console/sqllog.go` in the host;
+  needs `bogie app:update` in a v1.1.0 app for `s` to be logged (q and db
+  are logged regardless, and the console says so once). Checked against a
+  real Postgres, piped and in a pty with TERM=dumb; the colored line editor
+  was not driven from a pty (reeflective waits for a cursor-position reply),
+  so the dimmed output is covered by unit tests only. `bin/ci` has a "console, runner" step
   (including a pseudo-terminal session when python3 exists); like the
   live-reload step it needs the app's Postgres. An "Old apps" step makes a
   v1.0.0 app and an a160fb9 app with `go run bogie@VERSION new` (module proxy,

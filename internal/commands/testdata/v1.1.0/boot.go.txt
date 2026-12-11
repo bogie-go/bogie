@@ -1,0 +1,90 @@
+package app
+
+import (
+	"context"
+	"io"
+	"log/slog"
+
+	"example.com/blog/app/services/database"
+	"example.com/blog/app/services/migrate"
+	"example.com/blog/config"
+	"example.com/blog/db/adapter"
+	"example.com/blog/lib/logger"
+)
+
+// Core is what every way of running this app needs before it does anything
+// else: its configuration, a logger and a Store on an open pool. The server
+// (NewApplication), `bogie runner` and `bogie console` all start from Boot, so
+// a script or a console session sees the same database, the same schema and the
+// same settings as the server it is checking.
+type Core struct {
+	Config config.Config
+	Log    *slog.Logger
+	Store  *adapter.Store
+}
+
+// BootOption changes how Boot starts the app. The server and `bogie runner`
+// take none.
+type BootOption func(*bootOptions)
+
+type bootOptions struct{ log *slog.Logger }
+
+// WithLogger replaces the logger Boot would build from the configuration, for
+// `bogie console`, which keeps start-up quiet: its logger says nothing of a
+// schema that was already current.
+func WithLogger(l *slog.Logger) BootOption {
+	return func(o *bootOptions) { o.log = l }
+}
+
+// Boot loads the configuration, brings the schema up to date when the
+// configuration says to, and opens the Store. It returns an error rather than
+// exiting: only main decides to stop the process.
+//
+// configOut, when not nil, receives the one-line configuration summary before
+// anything connects, so a wrong setting shows up next to the failure it
+// causes rather than after it. Nothing is printed in the test environment.
+func Boot(ctx context.Context, configOut io.Writer, opts ...BootOption) (*Core, error) {
+	var o bootOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	log := logger.New(cfg.Server.LogLevel, cfg.Env)
+	if o.log != nil {
+		log = o.log
+	}
+
+	if configOut != nil && cfg.Env != config.EnvTest {
+		cfg.PrintTo(configOut)
+	}
+
+	// Schema first, then everything that depends on it. The migrations are
+	// embedded in this binary, so the schema a container runs against is
+	// always the one its code was built for. Failing here stops the deploy,
+	// which is the point: serving traffic against a half-applied schema is
+	// worse.
+	if cfg.Database.MigrateAtBoot {
+		if err := migrate.Run(ctx, cfg.Database.URL, log); err != nil {
+			// database.Hint tells apart the three ways this fails -- nothing
+			// listening, credentials refused, database not created yet --
+			// because the pgx error alone reads the same for all of them.
+			return nil, database.Hint(err, cfg.Database.URL)
+		}
+	}
+
+	store, err := adapter.Open(ctx, cfg.Database.URL)
+	if err != nil {
+		return nil, database.Hint(err, cfg.Database.URL)
+	}
+	return &Core{Config: cfg, Log: log, Store: store}, nil
+}
+
+// Close releases the connections Boot opened.
+func (c *Core) Close() {
+	if c.Store != nil {
+		c.Store.Close()
+	}
+}

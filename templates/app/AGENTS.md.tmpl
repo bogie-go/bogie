@@ -497,6 +497,12 @@ across lines:
     > s.ListPosts(ctx, 20)
     > errors.Is(err, models.ErrNotFound)
 
+At a terminal the console prints the SQL of each query to stderr as it runs,
+with its duration and bound arguments (the arguments are `[redacted]` in
+production): `ListPosts (1.2ms)  SELECT ... LIMIT $1  [20]`. `--no-sql` starts
+without it, `sql off` / `sql on` toggle it at the prompt, and `--sql` turns it
+on for piped input, where it is off by default.
+
 Lines piped in are evaluated in order, so `echo 's.ListPosts(ctx, 20)' |
 bogie console` is a script, and it exits 1 if any line failed. The
 interpreter cannot do inferred generic calls, most of `slices` and `maps`,
