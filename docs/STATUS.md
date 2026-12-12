@@ -1,7 +1,7 @@
 # Status
 
 Where Bogie stands, for whoever picks it up next, on whatever machine. Updated
-2026-12-10, after v1.0.0 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
+2026-12-12, after v1.2.0 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
 state.
 
 ## Milestones
@@ -18,14 +18,15 @@ state.
 | `model:sync` and `:null`: follow a hand-written migration into the model, queries, store and factory | **done** 2026-10-29, v0.6.0 (2026-10-30), fixed in v0.6.1; DESIGN §5b |
 | Authorization, status and schedules: `g policy`, `g scaffold --policy`, the token `role` claim and `MintFor`, `db:status`, `g job --every` | **done**, v0.7.0 (2026-11-13) |
 | v1.0.0: the first stable release and the 1.x compatibility promise | **v1.0.0 tagged 2026-11-14**: #41, #42 and #43 merged 2026-11-13; release notes in `docs/release-notes/v1.0.0.md` |
-| WebSocket channels: `bogie g channel` / `d channel`, a Hub and a Postgres LISTEN/NOTIFY `Broadcaster` (#58 Stage 1) | **built** 2026-12-12 on `feat/websocket-channels`, PR open, not merged or tagged; DESIGN §12.15. Stage 2 (Action Cable / Turbo Streams at `/cable`) is next |
+| WebSocket channels: `bogie g channel` / `d channel`, a Hub and a Postgres LISTEN/NOTIFY `Broadcaster` (#58 Stage 1) | **done** 2026-12-12 (#62), **v1.2.0 tagged 2026-12-12**, notes in `docs/release-notes/v1.2.0.md`; DESIGN §12.15. Stage 2 (Action Cable / Turbo Streams at `/cable`) is next |
+| `bin/dev`, `Procfile.dev` and `bogie dev` on goreman (issue #63) | **done** 2026-12-12 (#64), **v1.2.0 tagged 2026-12-12**; DESIGN §12.13 |
 | `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, PR #49; **v1.1.0 tagged 2026-12-11**, notes in `docs/release-notes/v1.1.0.md`; SQL query logging in the console is v1.1.1 (2026-12-11, #55, notes in `docs/release-notes/v1.1.1.md`); DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
 
 ## What works today
 
 Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
 `@main` for main, `go install .` from a clone. First release: v0.1.0,
-2026-10-03; latest: v1.1.2, 2026-12-12.
+2026-10-03; latest: v1.2.0, 2026-12-12.
 
     bogie new NAME [--module=PATH] [--id=bigint|uuid] [--jobs]
                                                  NAME: lowercase letters, digits,
@@ -163,6 +164,19 @@ v0.7.0, which `app:update` does not move onto `MintFor`, `Claims.Role` or
 `middlewares.Role`. Every 1.x release keeps that promise; a change that
 breaks it waits for 2.0. The bogie-go.com version-bump PR merges after the
 tag exists.
+
+## v1.2.0
+
+Tagged 2026-12-12; the notes are `docs/release-notes/v1.2.0.md`. Two changes
+since v1.1.2, both opt-in or development-only. WebSocket channels (#62, issue
+#58 Stage 1): `bogie g channel NAME` / `d channel NAME`, coder/websocket at
+`/ws/<name>?room=...`, and `app/channels` with a Hub and a Postgres
+LISTEN/NOTIFY `Broadcaster` (an in-memory one for tests); `bogie new` is
+unchanged. And `bin/dev` (#64, issue #63): a `Procfile.dev` and an executable
+`bin/dev` in every new app, `bogie dev` as the proxy, running `go tool goreman`
+v0.3.19 with `-rpc-server=false`; `app:update` brings both files and the tool
+into older apps. The Bogie Book still works as written; `book.html`'s note
+moves to `v1.2.x`. The 1.x compatibility promise holds.
 
 ## v1.1.2
 
