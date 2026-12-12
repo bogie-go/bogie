@@ -1,0 +1,1232 @@
+==> app/channels/broadcaster.go
+package channels
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"unicode/utf8"
+)
+
+// Broadcaster carries a message published on any server to every subscriber
+// of its topic on every server, the publisher's own included. The Hub is
+// what uses it, so it is declared here, beside the Hub.
+//
+// PostgresBroadcaster is the one the app runs on. To move to Redis or NATS
+// when an app outgrows NOTIFY (thousands of messages a second, or payloads
+// past MaxPayload), write one file with a type that has these three methods
+// and change the line in Start that builds the broadcaster; nothing else
+// knows which one it is.
+type Broadcaster interface {
+	// Publish sends payload to topic's subscribers everywhere. Above
+	// MaxPayload it returns ErrPayloadTooLarge and sends nothing.
+	Publish(ctx context.Context, topic string, payload []byte) error
+	// Subscribe calls fn with every payload published to topic until
+	// unsubscribe is called. fn runs on the broadcaster's goroutine, so it
+	// must not block, and must not change payload, which other subscribers
+	// share.
+	Subscribe(ctx context.Context, topic string, fn func(payload []byte)) (unsubscribe func(), err error)
+	// Close stops delivery and releases what the broadcaster holds.
+	Close() error
+}
+
+// MaxPayload is the largest message a broadcaster accepts, in bytes, once it
+// is wrapped with its topic (and base64-encoded, when it is not UTF-8 text).
+// Postgres refuses a NOTIFY payload of 8000 bytes or more; this leaves room
+// under that. A WebSocket message larger than this is refused as it arrives,
+// since it could not be broadcast. Send an id and let the client fetch the
+// rest.
+const MaxPayload = 7500
+
+// ErrPayloadTooLarge is what Publish returns for a message over MaxPayload.
+var ErrPayloadTooLarge = errors.New("channels: payload too large to broadcast")
+
+// ErrClosed is what Publish returns once the broadcaster is closed.
+var ErrClosed = errors.New("channels: broadcaster closed")
+
+// envelope is one message between servers: the topic, and the payload as
+// text when it is UTF-8 (most are JSON), base64 otherwise.
+type envelope struct {
+	Topic string `json:"t"`
+	Text  string `json:"d,omitempty"`
+	Bytes []byte `json:"b,omitempty"`
+}
+
+// encode wraps payload for the wire and enforces MaxPayload on the result.
+func encode(topic string, payload []byte) ([]byte, error) {
+	if topic == "" {
+		return nil, errors.New("channels: empty topic")
+	}
+	e := envelope{Topic: topic}
+	if utf8.Valid(payload) {
+		e.Text = string(payload)
+	} else {
+		e.Bytes = payload
+	}
+	msg, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	if len(msg) > MaxPayload {
+		return nil, fmt.Errorf("%w: %d bytes with its topic, over the %d limit; send an id and let the client fetch the rest", ErrPayloadTooLarge, len(msg), MaxPayload)
+	}
+	return msg, nil
+}
+
+// decode is encode in reverse.
+func decode(msg []byte) (topic string, payload []byte, err error) {
+	var e envelope
+	if err := json.Unmarshal(msg, &e); err != nil {
+		return "", nil, err
+	}
+	if e.Bytes != nil {
+		return e.Topic, e.Bytes, nil
+	}
+	return e.Topic, []byte(e.Text), nil
+}
+
+// subscribers is the table of callbacks by topic both broadcasters keep.
+type subscribers struct {
+	mu     sync.RWMutex
+	next   int
+	topics map[string]map[int]func([]byte)
+}
+
+// add registers fn for topic and returns the function that removes it, safe
+// to call more than once.
+func (s *subscribers) add(topic string, fn func([]byte)) func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.topics == nil {
+		s.topics = map[string]map[int]func([]byte){}
+	}
+	if s.topics[topic] == nil {
+		s.topics[topic] = map[int]func([]byte){}
+	}
+	s.next++
+	id := s.next
+	s.topics[topic][id] = fn
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			delete(s.topics[topic], id)
+			if len(s.topics[topic]) == 0 {
+				delete(s.topics, topic)
+			}
+		})
+	}
+}
+
+// deliver calls every callback on topic with payload, outside the lock, so a
+// callback may subscribe or unsubscribe.
+func (s *subscribers) deliver(topic string, payload []byte) {
+	s.mu.RLock()
+	fns := make([]func([]byte), 0, len(s.topics[topic]))
+	for _, fn := range s.topics[topic] {
+		fns = append(fns, fn)
+	}
+	s.mu.RUnlock()
+	for _, fn := range fns {
+		fn(payload)
+	}
+}
+
+// count is how many callbacks topic has.
+func (s *subscribers) count(topic string) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.topics[topic])
+}
+
+// MemoryBroadcaster delivers within this process only, at once, to the
+// subscribers of the topic. It is for tests, and for an app that will only
+// ever run one server. It refuses what PostgresBroadcaster refuses, over
+// MaxPayload, so a test catches a message production would not send.
+type MemoryBroadcaster struct {
+	subs subscribers
+
+	mu     sync.Mutex
+	closed bool
+}
+
+// NewMemoryBroadcaster returns an empty MemoryBroadcaster.
+func NewMemoryBroadcaster() *MemoryBroadcaster { return &MemoryBroadcaster{} }
+
+// Publish delivers payload to topic's subscribers before it returns.
+func (b *MemoryBroadcaster) Publish(_ context.Context, topic string, payload []byte) error {
+	if _, err := encode(topic, payload); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	if closed {
+		return ErrClosed
+	}
+	b.subs.deliver(topic, payload)
+	return nil
+}
+
+// Subscribe calls fn with every payload published to topic.
+func (b *MemoryBroadcaster) Subscribe(_ context.Context, topic string, fn func(payload []byte)) (func(), error) {
+	if topic == "" {
+		return nil, errors.New("channels: empty topic")
+	}
+	return b.subs.add(topic, fn), nil
+}
+
+// Subscribers is how many subscribers topic has, for a test to check that a
+// connection that went away left nothing behind.
+func (b *MemoryBroadcaster) Subscribers(topic string) int { return b.subs.count(topic) }
+
+// Close stops delivery: Publish returns ErrClosed from then on.
+func (b *MemoryBroadcaster) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	return nil
+}
+==> app/channels/broadcaster_test.go
+package channels_test
+
+import (
+	"context"
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"example.com/blog/app/channels"
+)
+
+var _ = Describe("MemoryBroadcaster", func() {
+	var (
+		ctx         context.Context
+		broadcaster *channels.MemoryBroadcaster
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		broadcaster = channels.NewMemoryBroadcaster()
+	})
+
+	It("delivers to the subscribers of the topic and no other", func() {
+		var lobby, elsewhere []string
+		_, err := broadcaster.Subscribe(ctx, "chat:lobby", func(p []byte) { lobby = append(lobby, string(p)) })
+		Expect(err).NotTo(HaveOccurred())
+		_, err = broadcaster.Subscribe(ctx, "chat:elsewhere", func(p []byte) { elsewhere = append(elsewhere, string(p)) })
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(broadcaster.Publish(ctx, "chat:lobby", []byte("hello"))).To(Succeed())
+		Expect(lobby).To(Equal([]string{"hello"}))
+		Expect(elsewhere).To(BeEmpty())
+	})
+
+	It("stops delivering once unsubscribed, and forgets the subscriber", func() {
+		var got []string
+		unsubscribe, err := broadcaster.Subscribe(ctx, "chat:lobby", func(p []byte) { got = append(got, string(p)) })
+		Expect(err).NotTo(HaveOccurred())
+		Expect(broadcaster.Subscribers("chat:lobby")).To(Equal(1))
+		unsubscribe()
+		unsubscribe()
+		Expect(broadcaster.Subscribers("chat:lobby")).To(Equal(0))
+		Expect(broadcaster.Publish(ctx, "chat:lobby", []byte("hello"))).To(Succeed())
+		Expect(got).To(BeEmpty())
+	})
+
+	Describe("the payload limit", func() {
+		It("accepts a message that fits under MaxPayload with its topic", func() {
+			Expect(broadcaster.Publish(ctx, "chat:lobby", []byte(strings.Repeat("a", channels.MaxPayload-100)))).To(Succeed())
+		})
+
+		It("refuses one that does not, as Postgres would", func() {
+			err := broadcaster.Publish(ctx, "chat:lobby", []byte(strings.Repeat("a", channels.MaxPayload)))
+			Expect(err).To(MatchError(channels.ErrPayloadTooLarge))
+		})
+
+		It("counts binary payloads as the base64 that carries them", func() {
+			binary := make([]byte, channels.MaxPayload*3/4)
+			binary[0] = 0xff
+			Expect(broadcaster.Publish(ctx, "chat:lobby", binary)).To(MatchError(channels.ErrPayloadTooLarge))
+		})
+	})
+
+	It("refuses to publish once closed", func() {
+		Expect(broadcaster.Close()).To(Succeed())
+		Expect(broadcaster.Publish(ctx, "chat:lobby", []byte("hello"))).To(MatchError(channels.ErrClosed))
+	})
+})
+==> app/channels/channels.go
+// Package channels is the app's WebSocket side. It is opt-in: the first
+// `bogie g channel NAME` wrote it, and nothing here exists in an app that
+// never asked for it. Three parts:
+//
+//   - Hub (hub.go) holds every open connection by the topic it joined and
+//     writes each message to the connections on its topic.
+//   - Broadcaster (broadcaster.go) carries a message published on one server
+//     to the subscribers of its topic on every server running this app.
+//     PostgresBroadcaster (postgres.go) does it with LISTEN/NOTIFY on the
+//     database the app already has: no Redis.
+//   - One <name>_channel.go per channel, an http.Handler mounted in
+//     app/controllers/routes.go at /ws/<name>.
+//
+// Gin stops at app/controllers, as everywhere else: a channel is a plain
+// http.Handler, and routes.go mounts it with gin.WrapH.
+package channels
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"regexp"
+)
+
+// Start opens a PostgresBroadcaster on databaseURL and returns a Hub over
+// it. app/application.go calls it once, at boot;
+// Application.Close closes the hub, which closes the broadcaster.
+func Start(ctx context.Context, databaseURL string, log *slog.Logger, opts ...HubOption) (*Hub, error) {
+	broadcaster, err := NewPostgresBroadcaster(ctx, databaseURL, log)
+	if err != nil {
+		return nil, err
+	}
+	return NewHub(broadcaster, log, opts...), nil
+}
+
+// Topic is the name a channel's room is broadcast under: chat and lobby make
+// "chat:lobby". The channel's name in it keeps two channels from sharing a
+// room by accident.
+func Topic(channel, room string) string { return channel + ":" + room }
+
+// roomPattern is what a room named in a query string may be: short, and
+// nothing a log line or a topic would trip over.
+var roomPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// Room reads the room a client asked for, ?room=..., or fallback when it
+// named none.
+func Room(r *http.Request, fallback string) (string, error) {
+	room := r.URL.Query().Get("room")
+	if room == "" {
+		return fallback, nil
+	}
+	if !roomPattern.MatchString(room) {
+		return "", fmt.Errorf("room %q: up to 64 letters, digits, '.', '-' and '_'", room)
+	}
+	return room, nil
+}
+==> app/channels/channels_suite_test.go
+package channels_test
+
+import (
+	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+func TestChannels(t *testing.T) {
+	RegisterFailHandler(Fail)
+	RunSpecs(t, "Channels Suite")
+}
+==> app/channels/hub.go
+package channels
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/coder/websocket"
+)
+
+const (
+	// sendBuffer is how many messages may wait for one client. A client
+	// further behind than that is disconnected (StatusPolicyViolation, "too
+	// slow") rather than holding up everyone else; it reconnects and
+	// refetches.
+	sendBuffer = 32
+	// writeTimeout bounds one write to one client.
+	writeTimeout = 10 * time.Second
+	// closeTimeout is how long Close waits for connections to finish
+	// closing before it closes the broadcaster anyway.
+	closeTimeout = 10 * time.Second
+)
+
+// Hub holds every open WebSocket connection by the topic it joined, and
+// writes each message its Broadcaster delivers to every connection on that
+// topic. There is one per process, built by Start in app/application.go and
+// shared by every channel.
+type Hub struct {
+	broadcaster Broadcaster
+	log         *slog.Logger
+	accept      websocket.AcceptOptions
+
+	mu        sync.Mutex
+	clients   map[*client]struct{}
+	closed    bool
+	running   sync.WaitGroup
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// HubOption changes how a Hub accepts connections.
+type HubOption func(*Hub)
+
+// WithOrigins lets browser pages on these other hosts connect, written as
+// coder/websocket's OriginPatterns: "app.example.com", "*.example.com". A
+// page on the server's own host can always connect; any other is refused
+// unless named here, so a page on another site cannot use a visitor's
+// cookies to open a connection as them.
+func WithOrigins(patterns ...string) HubOption {
+	return func(h *Hub) { h.accept.OriginPatterns = append(h.accept.OriginPatterns, patterns...) }
+}
+
+// AllowAnyOrigin skips the origin check when allow is true. app/application.go
+// passes true in development only, so a page from a dev server on another
+// port (Vite on :5173) can connect. Never in production.
+func AllowAnyOrigin(allow bool) HubOption {
+	return func(h *Hub) { h.accept.InsecureSkipVerify = allow }
+}
+
+// NewHub returns a Hub that fans out what broadcaster delivers.
+func NewHub(broadcaster Broadcaster, log *slog.Logger, opts ...HubOption) *Hub {
+	h := &Hub{broadcaster: broadcaster, log: log, clients: map[*client]struct{}{}}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
+}
+
+// Broadcast publishes payload to every connection on topic, on every server.
+func (h *Hub) Broadcast(ctx context.Context, topic string, payload []byte) error {
+	return h.broadcaster.Publish(ctx, topic, payload)
+}
+
+// Connections is how many connections are open on this server.
+func (h *Hub) Connections() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.clients)
+}
+
+// Received is what a channel does with a message one of its clients sent:
+// topic is the one that client joined. An error is logged and the
+// connection stays open.
+type Received func(ctx context.Context, topic string, msg []byte) error
+
+// Serve upgrades the request to a WebSocket, joins it to topic, and returns
+// once the connection has closed: the client left, fell too far behind, or
+// the hub is closing. received, when not nil, is called with each message
+// the client sends, one at a time, in order. A message over MaxPayload closes
+// the connection with StatusMessageTooBig.
+func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, topic string, received Received) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		http.Error(w, "shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	h.running.Add(1)
+	h.mu.Unlock()
+	defer h.running.Done()
+
+	// The server's read and write timeouts are for requests; a WebSocket
+	// stays open as long as its client wants, so lift them before the
+	// connection is taken over. A ResponseWriter that cannot has no timeouts
+	// to lift.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	conn, err := websocket.Accept(w, r, &h.accept)
+	if err != nil {
+		// Accept has answered already: 403 for a foreign origin, 426 for a
+		// request that did not ask to upgrade.
+		h.log.Debug("channels: not upgraded", "topic", topic, "err", err)
+		return
+	}
+	conn.SetReadLimit(MaxPayload)
+	c := &client{conn: conn, send: make(chan []byte, sendBuffer), stop: make(chan closeReason, 1)}
+
+	// The request's values, not its cancellation: the connection outlives
+	// the handler's usual life, and ends by closing.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	defer cancel()
+
+	// Subscribed before it counts as joined, so a test (or a caller) that
+	// sees it in Connections knows it will get the next broadcast.
+	unsubscribe, err := h.broadcaster.Subscribe(ctx, topic, c.offer)
+	if err != nil {
+		h.log.Error("channels: subscribe", "topic", topic, "err", err)
+		_ = conn.Close(websocket.StatusInternalError, "could not subscribe")
+		return
+	}
+	defer unsubscribe()
+	if !h.add(c) {
+		_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
+		return
+	}
+	defer h.remove(c)
+
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		h.read(ctx, c, topic, received)
+	}()
+
+	if code, reason, open := h.pump(ctx, c, readDone); open {
+		_ = conn.Close(code, reason)
+	} else {
+		_ = conn.CloseNow()
+	}
+	<-readDone
+}
+
+// pump writes what the broadcaster hands c until c is told to stop (open is
+// true, with the close code to send), or the connection fails or the client
+// goes (open is false).
+func (h *Hub) pump(ctx context.Context, c *client, readDone <-chan struct{}) (code websocket.StatusCode, reason string, open bool) {
+	for {
+		select {
+		case msg := <-c.send:
+			if err := c.write(ctx, msg); err != nil {
+				return 0, "", false
+			}
+		case why := <-c.stop:
+			return why.code, why.reason, true
+		case <-readDone:
+			return 0, "", false
+		}
+	}
+}
+
+// read hands each message the client sends to received until the
+// connection closes. It also keeps reading when received is nil: the
+// library answers pings and the closing handshake while a read is pending.
+func (h *Hub) read(ctx context.Context, c *client, topic string, received Received) {
+	for {
+		_, msg, err := c.conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		if received == nil {
+			continue
+		}
+		if err := received(ctx, topic, msg); err != nil {
+			h.log.Warn("channels: received", "topic", topic, "err", err)
+		}
+	}
+}
+
+func (h *Hub) add(c *client) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.clients[c] = struct{}{}
+	return true
+}
+
+func (h *Hub) remove(c *client) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.clients, c)
+}
+
+// Close tells every connection the server is going away (StatusGoingAway,
+// so its client knows to reconnect, to another server if there is one),
+// waits up to closeTimeout for them to close, then closes the broadcaster.
+// Serve refuses new connections from then on. Application.Close calls it;
+// it is safe to call more than once, and on a nil Hub.
+func (h *Hub) Close() error {
+	if h == nil {
+		return nil
+	}
+	h.closeOnce.Do(func() {
+		h.mu.Lock()
+		h.closed = true
+		for c := range h.clients {
+			c.stopWith(websocket.StatusGoingAway, "server shutting down")
+		}
+		h.mu.Unlock()
+
+		done := make(chan struct{})
+		go func() {
+			h.running.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(closeTimeout):
+			h.log.Warn("channels: connections still open after the close timeout", "open", h.Connections())
+		}
+		h.closeErr = h.broadcaster.Close()
+	})
+	return h.closeErr
+}
+
+// client is one open connection.
+type client struct {
+	conn *websocket.Conn
+	send chan []byte
+	stop chan closeReason
+}
+
+type closeReason struct {
+	code   websocket.StatusCode
+	reason string
+}
+
+// offer queues msg for the client without waiting: it runs on the
+// broadcaster's goroutine, which every other client is waiting on too.
+func (c *client) offer(msg []byte) {
+	select {
+	case c.send <- msg:
+	default:
+		c.stopWith(websocket.StatusPolicyViolation, "too slow")
+	}
+}
+
+// stopWith asks Serve to close the connection with code; the first ask wins.
+func (c *client) stopWith(code websocket.StatusCode, reason string) {
+	select {
+	case c.stop <- closeReason{code: code, reason: reason}:
+	default:
+	}
+}
+
+// write sends msg as a text message when it is UTF-8, binary otherwise.
+func (c *client) write(ctx context.Context, msg []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	typ := websocket.MessageText
+	if !utf8.Valid(msg) {
+		typ = websocket.MessageBinary
+	}
+	return c.conn.Write(ctx, typ, msg)
+}
+==> app/channels/hub_test.go
+package channels_test
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"time"
+
+	"github.com/coder/websocket"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"example.com/blog/app/channels"
+)
+
+// quiet is a logger for tests: failures print, the rest does not.
+func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// serveTopic is a handler that joins each connection to ?topic=, and
+// broadcasts what it sends, the way a generated channel does.
+func serveTopic(hub *channels.Hub) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hub.Serve(w, r, r.URL.Query().Get("topic"), hub.Broadcast)
+	})
+}
+
+// dial connects to server on topic and closes the connection after the test.
+func dial(ctx context.Context, server *httptest.Server, topic string) *websocket.Conn {
+	GinkgoHelper()
+	conn, _, err := websocket.Dial(ctx, server.URL+"?topic="+topic, nil)
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func() { _ = conn.CloseNow() })
+	return conn
+}
+
+// receive reads one message, or fails after two seconds.
+func receive(ctx context.Context, conn *websocket.Conn) string {
+	GinkgoHelper()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, msg, err := conn.Read(ctx)
+	Expect(err).NotTo(HaveOccurred())
+	return string(msg)
+}
+
+// silent reports whether conn receives nothing for a moment. The read is
+// cut short, which closes conn, so it is the last thing a test does with it.
+func silent(ctx context.Context, conn *websocket.Conn) bool {
+	ctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	_, _, err := conn.Read(ctx)
+	return err != nil
+}
+
+var _ = Describe("Hub", func() {
+	var (
+		ctx         context.Context
+		broadcaster *channels.MemoryBroadcaster
+		hub         *channels.Hub
+		server      *httptest.Server
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		broadcaster = channels.NewMemoryBroadcaster()
+		hub = channels.NewHub(broadcaster, quiet())
+		server = httptest.NewServer(serveTopic(hub))
+		DeferCleanup(server.Close)
+		DeferCleanup(hub.Close)
+	})
+
+	It("fans a message out to every connection on its topic, and only those", func() {
+		a, b := dial(ctx, server, "room-1"), dial(ctx, server, "room-1")
+		other := dial(ctx, server, "room-2")
+		Eventually(hub.Connections).Should(Equal(3))
+
+		Expect(a.Write(ctx, websocket.MessageText, []byte("hello"))).To(Succeed())
+		Expect(receive(ctx, a)).To(Equal("hello"))
+		Expect(receive(ctx, b)).To(Equal("hello"))
+		Expect(silent(ctx, other)).To(BeTrue())
+	})
+
+	It("delivers what the app broadcasts, not only what clients send", func() {
+		a := dial(ctx, server, "room-1")
+		Eventually(hub.Connections).Should(Equal(1))
+		Expect(hub.Broadcast(ctx, "room-1", []byte(`{"id":1}`))).To(Succeed())
+		Expect(receive(ctx, a)).To(Equal(`{"id":1}`))
+	})
+
+	It("forgets a connection, and its subscription, once the client goes", func() {
+		a := dial(ctx, server, "room-1")
+		Eventually(hub.Connections).Should(Equal(1))
+		Expect(broadcaster.Subscribers("room-1")).To(Equal(1))
+
+		Expect(a.Close(websocket.StatusNormalClosure, "bye")).To(Succeed())
+		Eventually(hub.Connections).Should(Equal(0))
+		Eventually(func() int { return broadcaster.Subscribers("room-1") }).Should(Equal(0))
+	})
+
+	It("closes a message too large to broadcast with StatusMessageTooBig", func() {
+		a := dial(ctx, server, "room-1")
+		Eventually(hub.Connections).Should(Equal(1))
+		_ = a.Write(ctx, websocket.MessageText, make([]byte, channels.MaxPayload+1))
+		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_, _, err := a.Read(readCtx)
+		Expect(websocket.CloseStatus(err)).To(Equal(websocket.StatusMessageTooBig))
+	})
+
+	It("tells every connection it is going away on Close, then refuses new ones", func() {
+		a := dial(ctx, server, "room-1")
+		Eventually(hub.Connections).Should(Equal(1))
+
+		closed := make(chan error, 1)
+		go func() {
+			_, _, err := a.Read(ctx)
+			closed <- err
+		}()
+		Expect(hub.Close()).To(Succeed())
+		var err error
+		Eventually(closed, 2*time.Second).Should(Receive(&err))
+		Expect(websocket.CloseStatus(err)).To(Equal(websocket.StatusGoingAway))
+		Expect(hub.Connections()).To(Equal(0))
+		Expect(hub.Close()).To(Succeed())
+
+		_, resp, err := websocket.Dial(ctx, server.URL+"?topic=room-1", nil)
+		Expect(err).To(HaveOccurred())
+		Expect(resp.StatusCode).To(Equal(http.StatusServiceUnavailable))
+	})
+
+	It("outlives the server's read and write timeouts", func() {
+		timed := httptest.NewUnstartedServer(serveTopic(hub))
+		timed.Config.ReadTimeout = 200 * time.Millisecond
+		timed.Config.WriteTimeout = 200 * time.Millisecond
+		timed.Start()
+		DeferCleanup(timed.Close)
+
+		a := dial(ctx, timed, "room-1")
+		Eventually(hub.Connections).Should(Equal(1))
+		time.Sleep(500 * time.Millisecond)
+		Expect(a.Write(ctx, websocket.MessageText, []byte("still here"))).To(Succeed())
+		Expect(receive(ctx, a)).To(Equal("still here"))
+	})
+
+	It("refuses a page from another site unless its origin is allowed", func() {
+		header := http.Header{"Origin": {"https://elsewhere.example"}}
+		_, resp, err := websocket.Dial(ctx, server.URL+"?topic=room-1", &websocket.DialOptions{HTTPHeader: header})
+		Expect(err).To(HaveOccurred())
+		Expect(resp.StatusCode).To(Equal(http.StatusForbidden))
+
+		open := channels.NewHub(broadcaster, quiet(), channels.WithOrigins("elsewhere.example"))
+		DeferCleanup(open.Close)
+		allowed := httptest.NewServer(serveTopic(open))
+		DeferCleanup(allowed.Close)
+		conn, _, err := websocket.Dial(ctx, allowed.URL+"?topic=room-1", &websocket.DialOptions{HTTPHeader: header})
+		Expect(err).NotTo(HaveOccurred())
+		_ = conn.CloseNow()
+	})
+})
+==> app/channels/postgres.go
+package channels
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// notifyChannel is the one Postgres channel every topic travels on. The
+// topic is inside the payload, so a topic can be any string and each server
+// LISTENs once.
+const notifyChannel = "bogie_channels"
+
+// The application_name of the LISTEN connection and of the publishing
+// connections, to tell them apart in pg_stat_activity.
+const (
+	listenerName  = "bogie-channels"
+	publisherName = "bogie-channels-publish"
+)
+
+// publishConns is the most connections Publish holds at once. A pg_notify is
+// over in a millisecond, so two serve a busy server.
+const publishConns = 2
+
+// A dropped LISTEN connection is reopened after minBackoff, doubling up to
+// maxBackoff while the database stays out of reach.
+const (
+	minBackoff = 100 * time.Millisecond
+	maxBackoff = 5 * time.Second
+)
+
+// PostgresBroadcaster is a Broadcaster over Postgres LISTEN/NOTIFY, on the
+// database the app already has. Each server running the app LISTENs on a
+// connection of its own, opened from the database URL rather than taken
+// from the store's pool, so a LISTEN that lasts as long as the process never
+// holds a slot a request needs. Publish is a pg_notify on a small pool of
+// the broadcaster's own (publishConns); Postgres hands it to every listener,
+// this server's included, and each delivers it to the subscribers of its
+// topic.
+//
+// When the LISTEN connection drops (a database restart, a failover, a
+// network blip) it is reopened with backoff and LISTENs again. NOTIFY is not
+// stored: what is published while a server is reconnecting does not reach
+// that server's clients. Broadcast what a client can fetch again, or have
+// clients refetch when they reconnect.
+type PostgresBroadcaster struct {
+	url  string
+	pub  *pgxpool.Pool
+	log  *slog.Logger
+	subs subscribers
+
+	cancel    context.CancelFunc
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+// NewPostgresBroadcaster connects and LISTENs before it returns, so a wrong
+// database URL stops the boot instead of failing quietly later.
+func NewPostgresBroadcaster(ctx context.Context, databaseURL string, log *slog.Logger) (*PostgresBroadcaster, error) {
+	pubConfig, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("channels: %w", err)
+	}
+	pubConfig.MaxConns = publishConns
+	pubConfig.MinConns = 0
+	pubConfig.ConnConfig.RuntimeParams["application_name"] = publisherName
+	pub, err := pgxpool.NewWithConfig(ctx, pubConfig)
+	if err != nil {
+		return nil, fmt.Errorf("channels: %w", err)
+	}
+	conn, err := listen(ctx, databaseURL)
+	if err != nil {
+		pub.Close()
+		return nil, err
+	}
+	// The listener outlives ctx, which may be a boot's; Close stops it.
+	runCtx, cancel := context.WithCancel(context.Background())
+	b := &PostgresBroadcaster{url: databaseURL, pub: pub, log: log, cancel: cancel, done: make(chan struct{})}
+	go b.run(runCtx, conn)
+	return b, nil
+}
+
+// Publish sends payload to topic's subscribers on every server. It runs
+// outside any transaction, so it goes out at once; a NOTIFY inside a
+// transaction would wait for its commit.
+func (b *PostgresBroadcaster) Publish(ctx context.Context, topic string, payload []byte) error {
+	msg, err := encode(topic, payload)
+	if err != nil {
+		return err
+	}
+	select {
+	case <-b.done:
+		return ErrClosed
+	default:
+	}
+	if _, err := b.pub.Exec(ctx, "SELECT pg_notify($1, $2)", notifyChannel, string(msg)); err != nil {
+		return fmt.Errorf("channels: publish to %s: %w", topic, err)
+	}
+	return nil
+}
+
+// Subscribe calls fn with every payload published to topic, from any server.
+func (b *PostgresBroadcaster) Subscribe(_ context.Context, topic string, fn func(payload []byte)) (func(), error) {
+	if topic == "" {
+		return nil, errors.New("channels: empty topic")
+	}
+	return b.subs.add(topic, fn), nil
+}
+
+// Close stops listening and closes its connections. It is safe to call more
+// than once.
+func (b *PostgresBroadcaster) Close() error {
+	b.closeOnce.Do(func() {
+		b.cancel()
+		<-b.done
+		b.pub.Close()
+	})
+	return nil
+}
+
+// listen opens the dedicated connection and LISTENs on it.
+func listen(ctx context.Context, databaseURL string) (*pgx.Conn, error) {
+	cfg, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("channels: %w", err)
+	}
+	cfg.RuntimeParams["application_name"] = listenerName
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("channels: listen: %w", err)
+	}
+	if _, err := conn.Exec(ctx, "LISTEN "+notifyChannel); err != nil {
+		_ = conn.Close(context.Background())
+		return nil, fmt.Errorf("channels: listen: %w", err)
+	}
+	return conn, nil
+}
+
+// run delivers notifications until ctx is cancelled, reopening the
+// connection whenever it drops.
+func (b *PostgresBroadcaster) run(ctx context.Context, conn *pgx.Conn) {
+	defer close(b.done)
+	for {
+		err := b.receive(ctx, conn)
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = conn.Close(closeCtx)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		b.log.Warn("channels: lost the LISTEN connection; reconnecting", "err", err)
+		if conn = b.reconnect(ctx); conn == nil {
+			return
+		}
+		b.log.Info("channels: listening again")
+	}
+}
+
+// receive hands each notification to the subscribers of its topic until the
+// connection fails or ctx is cancelled.
+func (b *PostgresBroadcaster) receive(ctx context.Context, conn *pgx.Conn) error {
+	for {
+		n, err := conn.WaitForNotification(ctx)
+		if err != nil {
+			return err
+		}
+		if n.Channel != notifyChannel {
+			continue
+		}
+		topic, payload, err := decode([]byte(n.Payload))
+		if err != nil {
+			b.log.Warn("channels: dropped a notification that is not an envelope", "err", err)
+			continue
+		}
+		b.subs.deliver(topic, payload)
+	}
+}
+
+// reconnect retries listen with backoff until it succeeds, or returns nil
+// once ctx is cancelled.
+func (b *PostgresBroadcaster) reconnect(ctx context.Context) *pgx.Conn {
+	wait := minBackoff
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+		conn, err := listen(ctx, b.url)
+		if err == nil {
+			return conn
+		}
+		wait = min(wait*2, maxBackoff)
+		b.log.Warn("channels: reconnect failed", "err", err, "retry_in", wait)
+	}
+}
+==> app/channels/postgres_test.go
+package channels_test
+
+import (
+	"context"
+	"net/http/httptest"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5/pgxpool"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"example.com/blog/app/channels"
+	"example.com/blog/test/testdb"
+)
+
+// Two servers of the same app, each with its own PostgresBroadcaster and Hub
+// on the test database, the way two containers behind a load balancer run:
+// what a client sends to one reaches the clients of both, through Postgres
+// LISTEN/NOTIFY and nothing else. Labelled postgres, so the tool's own tests
+// can run the rest of this suite without a database.
+var _ = Describe("PostgresBroadcaster", Label("postgres"), func() {
+	var (
+		ctx  context.Context
+		pool *pgxpool.Pool
+		url  string
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		pool = testdb.Pool(GinkgoT())
+		url = pool.Config().ConnConfig.ConnString()
+	})
+
+	// server starts one app server: a broadcaster, a hub and an HTTP server.
+	server := func() (*channels.PostgresBroadcaster, *channels.Hub, *httptest.Server) {
+		GinkgoHelper()
+		broadcaster, err := channels.NewPostgresBroadcaster(ctx, url, quiet())
+		Expect(err).NotTo(HaveOccurred())
+		hub := channels.NewHub(broadcaster, quiet())
+		srv := httptest.NewServer(serveTopic(hub))
+		DeferCleanup(srv.Close)
+		DeferCleanup(hub.Close)
+		return broadcaster, hub, srv
+	}
+
+	It("delivers across two servers: a client on each, and only on the topic", func() {
+		_, hubA, serverA := server()
+		_, hubB, serverB := server()
+		onA, onB := dial(ctx, serverA, "chat:lobby"), dial(ctx, serverB, "chat:lobby")
+		alsoOnB := dial(ctx, serverB, "chat:lobby")
+		elsewhere := dial(ctx, serverB, "chat:elsewhere")
+		Eventually(hubA.Connections).Should(Equal(1))
+		Eventually(hubB.Connections).Should(Equal(3))
+
+		Expect(onA.Write(ctx, websocket.MessageText, []byte("hello from A"))).To(Succeed())
+		Expect(receive(ctx, onA)).To(Equal("hello from A"))
+		Expect(receive(ctx, onB)).To(Equal("hello from A"))
+		Expect(receive(ctx, alsoOnB)).To(Equal("hello from A"))
+
+		Expect(onB.Write(ctx, websocket.MessageText, []byte("and back from B"))).To(Succeed())
+		Expect(receive(ctx, onA)).To(Equal("and back from B"))
+		Expect(receive(ctx, onB)).To(Equal("and back from B"))
+		Expect(receive(ctx, alsoOnB)).To(Equal("and back from B"))
+		Expect(silent(ctx, elsewhere)).To(BeTrue())
+	})
+
+	It("carries binary payloads intact", func() {
+		a, _, _ := server()
+		b, _, _ := server()
+		got := make(chan []byte, 1)
+		_, err := b.Subscribe(ctx, "files", func(p []byte) { got <- p })
+		Expect(err).NotTo(HaveOccurred())
+		payload := []byte{0x00, 0xff, 0xfe, 'o', 'k'}
+		Expect(a.Publish(ctx, "files", payload)).To(Succeed())
+		Eventually(got, 2*time.Second).Should(Receive(Equal(payload)))
+	})
+
+	It("refuses a payload over MaxPayload before it reaches Postgres", func() {
+		broadcaster, _, _ := server()
+		err := broadcaster.Publish(ctx, "chat:lobby", []byte(strings.Repeat("a", 8000)))
+		Expect(err).To(MatchError(channels.ErrPayloadTooLarge))
+		Expect(err.Error()).NotTo(ContainSubstring("SQLSTATE"))
+	})
+
+	It("listens on a connection of its own, named in pg_stat_activity", func() {
+		server()
+		var listeners int
+		Expect(pool.QueryRow(ctx,
+			"SELECT count(*) FROM pg_stat_activity WHERE application_name = 'bogie-channels' AND datname = current_database() AND query LIKE 'LISTEN%'").
+			Scan(&listeners)).To(Succeed())
+		Expect(listeners).To(BeNumerically(">=", 1))
+	})
+
+	It("reconnects and listens again when its connection is dropped", func() {
+		a, _, _ := server()
+		b, _, _ := server()
+		got := make(chan string, 16)
+		_, err := b.Subscribe(ctx, "status", func(p []byte) { got <- string(p) })
+		Expect(err).NotTo(HaveOccurred())
+
+		// What a database restart or a failover does to every listener.
+		_, err = pool.Exec(ctx,
+			"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'bogie-channels' AND datname = current_database()")
+		Expect(err).NotTo(HaveOccurred())
+
+		// NOTIFY is not stored, so what goes out mid-reconnect is lost; keep
+		// publishing until one arrives.
+		Eventually(func() bool {
+			Expect(a.Publish(ctx, "status", []byte("back"))).To(Succeed())
+			select {
+			case msg := <-got:
+				return msg == "back"
+			case <-time.After(100 * time.Millisecond):
+				return false
+			}
+		}, 10*time.Second, 50*time.Millisecond).Should(BeTrue())
+	})
+})
+==> app/channels/chat_channel.go
+package channels
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+)
+
+// ChatChannel is the chat WebSocket endpoint, mounted at /ws/chat in
+// app/controllers/routes.go. A client joins one room, named in the query
+// string, and gets every message broadcast to that room:
+//
+//	const ws = new WebSocket("ws://localhost:8080/ws/chat?room=lobby")
+//	ws.onmessage = (e) => console.log(e.data)
+//	ws.send("hello")
+//
+// With no room it joins "lobby". What a client sends goes to Received,
+// which by default broadcasts it to everyone in the room, on every server.
+type ChatChannel struct {
+	Hub *Hub
+	Log *slog.Logger
+}
+
+// NewChatChannel builds the channel on the app's one Hub. Dependencies (a
+// store, a service) go here as fields, declared as the smallest interface
+// this channel uses, and are passed on its line in app/application.go.
+func NewChatChannel(hub *Hub, log *slog.Logger) *ChatChannel {
+	return &ChatChannel{Hub: hub, Log: log}
+}
+
+// ServeHTTP decides who may connect and which room they join, then hands
+// the connection to the hub. A refusal here is an ordinary HTTP answer, so
+// this is where to check a token or a session, before Serve.
+func (ch *ChatChannel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	room, err := Room(r, "lobby")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ch.Hub.Serve(w, r, Topic("chat", room), ch.Received)
+}
+
+// Received is called with each message a client in topic sends, in order.
+// It broadcasts the message to the room as it came; validate it, store it or
+// reshape it here first. An error is logged and the client stays connected.
+func (ch *ChatChannel) Received(ctx context.Context, topic string, msg []byte) error {
+	return ch.Hub.Broadcast(ctx, topic, msg)
+}
+
+// Broadcast sends payload to everyone in room, on every server, from
+// anywhere the channel is passed to: a controller after a write, a job when
+// it finishes.
+//
+//	server.ChatChannel.Broadcast(ctx, "lobby", []byte(`{"id":1}`))
+func (ch *ChatChannel) Broadcast(ctx context.Context, room string, payload []byte) error {
+	return ch.Hub.Broadcast(ctx, Topic("chat", room), payload)
+}
+==> app/channels/chat_channel_test.go
+package channels_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"time"
+
+	"github.com/coder/websocket"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"example.com/blog/app/channels"
+)
+
+var _ = Describe("ChatChannel", func() {
+	var (
+		ctx     context.Context
+		hub     *channels.Hub
+		channel *channels.ChatChannel
+		server  *httptest.Server
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		hub = channels.NewHub(channels.NewMemoryBroadcaster(), quiet())
+		channel = channels.NewChatChannel(hub, quiet())
+		server = httptest.NewServer(channel)
+		DeferCleanup(server.Close)
+		DeferCleanup(hub.Close)
+	})
+
+	join := func(room string) *websocket.Conn {
+		GinkgoHelper()
+		conn, _, err := websocket.Dial(ctx, server.URL+"?room="+room, nil)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = conn.CloseNow() })
+		return conn
+	}
+
+	It("broadcasts what a client sends to everyone in its room", func() {
+		a, b, other := join("lobby"), join("lobby"), join("elsewhere")
+		Eventually(hub.Connections).Should(Equal(3))
+
+		Expect(a.Write(ctx, websocket.MessageText, []byte("hello"))).To(Succeed())
+		Expect(receive(ctx, a)).To(Equal("hello"))
+		Expect(receive(ctx, b)).To(Equal("hello"))
+		Expect(silent(ctx, other)).To(BeTrue())
+	})
+
+	It("delivers what the app broadcasts to a room", func() {
+		a := join("lobby")
+		Eventually(hub.Connections).Should(Equal(1))
+		Expect(channel.Broadcast(ctx, "lobby", []byte("from the app"))).To(Succeed())
+		Expect(receive(ctx, a)).To(Equal("from the app"))
+	})
+
+	It("refuses a room it cannot name", func() {
+		resp, err := http.Get(server.URL + "?room=no%20spaces")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(resp.Body.Close)
+		Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+	})
+
+	It("answers a plain request, not an upgrade, with 426", func() {
+		client := &http.Client{Timeout: 2 * time.Second}
+		resp, err := client.Get(server.URL)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(resp.Body.Close)
+		Expect(resp.StatusCode).To(Equal(http.StatusUpgradeRequired))
+	})
+})

@@ -25,8 +25,14 @@ func Insert(src []byte, file, marker, line string) (out []byte, changed bool, er
 		return nil, false, err
 	}
 	want := strings.TrimSpace(line)
+	// A line may carry a statement over several lines (an assignment and
+	// its error check); its first line is what says it is already there.
+	// Compared word by word, since gofmt pads a struct field to line up with
+	// a longer one inserted after it.
+	first, _, _ := strings.Cut(want, "\n")
+	first = strings.Join(strings.Fields(first), " ")
 	for _, l := range lines {
-		if strings.TrimSpace(l) == want {
+		if strings.Join(strings.Fields(l), " ") == first {
 			return src, false, nil
 		}
 	}

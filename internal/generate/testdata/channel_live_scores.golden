@@ -1,0 +1,131 @@
+==> app/channels/live_scores_channel.go
+package channels
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+)
+
+// LiveScoresChannel is the live_scores WebSocket endpoint, mounted at /ws/live_scores in
+// app/controllers/routes.go. A client joins one room, named in the query
+// string, and gets every message broadcast to that room:
+//
+//	const ws = new WebSocket("ws://localhost:8080/ws/live_scores?room=lobby")
+//	ws.onmessage = (e) => console.log(e.data)
+//	ws.send("hello")
+//
+// With no room it joins "lobby". What a client sends goes to Received,
+// which by default broadcasts it to everyone in the room, on every server.
+type LiveScoresChannel struct {
+	Hub *Hub
+	Log *slog.Logger
+}
+
+// NewLiveScoresChannel builds the channel on the app's one Hub. Dependencies (a
+// store, a service) go here as fields, declared as the smallest interface
+// this channel uses, and are passed on its line in app/application.go.
+func NewLiveScoresChannel(hub *Hub, log *slog.Logger) *LiveScoresChannel {
+	return &LiveScoresChannel{Hub: hub, Log: log}
+}
+
+// ServeHTTP decides who may connect and which room they join, then hands
+// the connection to the hub. A refusal here is an ordinary HTTP answer, so
+// this is where to check a token or a session, before Serve.
+func (ch *LiveScoresChannel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	room, err := Room(r, "lobby")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ch.Hub.Serve(w, r, Topic("live_scores", room), ch.Received)
+}
+
+// Received is called with each message a client in topic sends, in order.
+// It broadcasts the message to the room as it came; validate it, store it or
+// reshape it here first. An error is logged and the client stays connected.
+func (ch *LiveScoresChannel) Received(ctx context.Context, topic string, msg []byte) error {
+	return ch.Hub.Broadcast(ctx, topic, msg)
+}
+
+// Broadcast sends payload to everyone in room, on every server, from
+// anywhere the channel is passed to: a controller after a write, a job when
+// it finishes.
+//
+//	server.LiveScoresChannel.Broadcast(ctx, "lobby", []byte(`{"id":1}`))
+func (ch *LiveScoresChannel) Broadcast(ctx context.Context, room string, payload []byte) error {
+	return ch.Hub.Broadcast(ctx, Topic("live_scores", room), payload)
+}
+==> app/channels/live_scores_channel_test.go
+package channels_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"time"
+
+	"github.com/coder/websocket"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"example.com/blog/app/channels"
+)
+
+var _ = Describe("LiveScoresChannel", func() {
+	var (
+		ctx     context.Context
+		hub     *channels.Hub
+		channel *channels.LiveScoresChannel
+		server  *httptest.Server
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		hub = channels.NewHub(channels.NewMemoryBroadcaster(), quiet())
+		channel = channels.NewLiveScoresChannel(hub, quiet())
+		server = httptest.NewServer(channel)
+		DeferCleanup(server.Close)
+		DeferCleanup(hub.Close)
+	})
+
+	join := func(room string) *websocket.Conn {
+		GinkgoHelper()
+		conn, _, err := websocket.Dial(ctx, server.URL+"?room="+room, nil)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = conn.CloseNow() })
+		return conn
+	}
+
+	It("broadcasts what a client sends to everyone in its room", func() {
+		a, b, other := join("lobby"), join("lobby"), join("elsewhere")
+		Eventually(hub.Connections).Should(Equal(3))
+
+		Expect(a.Write(ctx, websocket.MessageText, []byte("hello"))).To(Succeed())
+		Expect(receive(ctx, a)).To(Equal("hello"))
+		Expect(receive(ctx, b)).To(Equal("hello"))
+		Expect(silent(ctx, other)).To(BeTrue())
+	})
+
+	It("delivers what the app broadcasts to a room", func() {
+		a := join("lobby")
+		Eventually(hub.Connections).Should(Equal(1))
+		Expect(channel.Broadcast(ctx, "lobby", []byte("from the app"))).To(Succeed())
+		Expect(receive(ctx, a)).To(Equal("from the app"))
+	})
+
+	It("refuses a room it cannot name", func() {
+		resp, err := http.Get(server.URL + "?room=no%20spaces")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(resp.Body.Close)
+		Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+	})
+
+	It("answers a plain request, not an upgrade, with 426", func() {
+		client := &http.Client{Timeout: 2 * time.Second}
+		resp, err := client.Get(server.URL)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(resp.Body.Close)
+		Expect(resp.StatusCode).To(Equal(http.StatusUpgradeRequired))
+	})
+})
