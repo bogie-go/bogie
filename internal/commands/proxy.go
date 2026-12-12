@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bogie-go/bogie/internal/scaffold"
@@ -34,6 +35,11 @@ func Proxy(command string, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if command == "dev" {
+		if err := checkDev(root, args); err != nil {
+			return err
+		}
+	}
 	// In development, `server` and `worker` run under live reload instead.
 	if reload, hint := reloadSteps(root, command, args); reload != nil {
 		steps = reload
@@ -44,7 +50,7 @@ func Proxy(command string, args []string, out io.Writer) error {
 	// server and worker run until they are stopped, under `go run` or Air, so
 	// a stop signal has to reach the app itself and not just its parent.
 	run := (*exec.Cmd).Run
-	if command == "server" || command == "worker" {
+	if command == "server" || command == "worker" || command == "dev" {
 		run = runStoppable
 	}
 
@@ -108,6 +114,9 @@ func plan(command string, args []string) ([][]string, error) {
 		argv = []string{"go", "run", ".", "serve"}
 	case "worker":
 		argv = []string{"go", "run", ".", "worker"}
+	case "dev":
+		argv = devArgv(args)
+		args = nil
 	case "test":
 		argv = []string{"go", "test", "-p", "1", "-race", "-cover"}
 		if len(args) == 0 {
@@ -279,6 +288,13 @@ func reloadSteps(root, command string, args []string) ([][]string, string) {
 	return [][]string{argv}, ""
 }
 
+// hasTool reports whether the app's go.mod pins a module under its tool
+// directive, which is what `go tool` resolves; a require line alone is not.
+func hasTool(root, module string) bool {
+	b, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	return err == nil && slices.Contains(toolDirectives(b), module)
+}
+
 // hasModule reports whether the app's go.mod mentions a module path.
 func hasModule(root, module string) bool {
 	b, err := os.ReadFile(filepath.Join(root, "go.mod"))
@@ -302,4 +318,77 @@ func (g goRunStderr) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return g.w.Write(p)
+}
+
+// procfile is what `bogie dev` runs, and goremanModule the tool that runs it,
+// pinned in the app's own go.mod beside Air. Both are development-only: the
+// image carries neither, and nothing imports goreman.
+const (
+	procfile      = "Procfile.dev"
+	goremanModule = "github.com/mattn/goreman"
+)
+
+// goremanValueFlags are goreman's flags that take a value in the next word.
+var goremanValueFlags = []string{"f", "p", "b", "basedir", "env"}
+
+// devArgv is `go tool goreman` for `bogie dev`. goreman wants its flags
+// before the subcommand and process names after it (goreman -f FILE start
+// web), so the arguments are sorted into those two: a word starting with a
+// dash is a flag, and takes the next word as its value when goreman's own
+// flags of that name do (-f, -p, -b, -basedir, -env). Everything else names a
+// process to start, so `bogie dev web` starts only web.
+//
+// The defaults come first, so a flag given again wins: -f Procfile.dev, and
+// -rpc-server=false. goreman otherwise opens a control port on 0.0.0.0:8555 that
+// anyone on the network can send start and stop commands to, and two apps
+// started side by side would fight over it. `bogie dev -rpc-server=true` turns
+// it back on.
+func devArgv(args []string) []string {
+	argv := []string{"go", "tool", "goreman", "-f", procfile, "-rpc-server=false"}
+	var names []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			names = append(names, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			names = append(names, a)
+			continue
+		}
+		argv = append(argv, a)
+		name := strings.TrimLeft(a, "-")
+		if !strings.Contains(name, "=") && i+1 < len(args) && slices.Contains(goremanValueFlags, name) {
+			i++
+			argv = append(argv, args[i])
+		}
+	}
+	argv = append(argv, "start")
+	return append(argv, names...)
+}
+
+// checkDev says what is missing, in terms of what to run, before goreman
+// fails with something less helpful: an app made before bin/dev has no
+// Procfile.dev and may not have the tool. A one-off question (--help) and a
+// Procfile named with -f are left alone.
+func checkDev(root string, args []string) error {
+	named := false
+	for _, a := range args {
+		switch strings.TrimLeft(a, "-") {
+		case "h", "help":
+			return nil
+		}
+		if a == "-f" || a == "--f" || strings.HasPrefix(a, "-f=") || strings.HasPrefix(a, "--f=") {
+			named = true
+		}
+	}
+	if !named {
+		if _, err := os.Stat(filepath.Join(root, procfile)); err != nil {
+			return fmt.Errorf("dev: this app has no %s; run bogie app:update (it adds %s and bin/dev), or name one with -f", procfile, procfile)
+		}
+	}
+	if !hasTool(root, goremanModule) {
+		return fmt.Errorf("dev: %s is not in go.mod; run bogie app:update, or add it with: go get -tool %s", goremanModule, goremanModule)
+	}
+	return nil
 }

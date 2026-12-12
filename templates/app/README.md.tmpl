@@ -25,8 +25,14 @@ embedded in the binary and applied at boot. `.air.toml` holds the settings;
 delete it, or run `make server`, for a single boot with no watcher. Nothing
 reloads outside development: production runs the compiled binary.{{if .Jobs}}
 
-The worker runs beside it, in its own terminal and with the same reload:
-`bogie worker`.{{end}}
+The worker runs beside it, with the same reload: `bogie worker`, or both at
+once with `bin/dev` (below).{{end}}
+
+`bin/dev` (or `bogie dev`) starts everything in `Procfile.dev`: `web: bogie server`{{if .Jobs}}, `worker: bogie worker`{{end}}.
+Each line is a process, prefixed with its name in the output, and Ctrl-C stops
+them all. Add your own lines (a CSS watcher, a tunnel); `bin/dev web` starts only
+that one. It runs `go tool goreman`, pinned in `go.mod` like Air, so there is
+nothing to install; it is development only and the image does not carry it.
 
 ## Console
 

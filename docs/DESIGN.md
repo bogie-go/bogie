@@ -66,7 +66,7 @@ Use whatever the Go ecosystem provides. Wire it once. Build only what is missing
 | CI | **`bin/ci`**, run locally; `gh signoff` records the green run on the commit | **gap** (a port) |
 | Task runner | `make` | ecosystem |
 | Live reload | **Air**, pinned as a `tool` dep; `bogie server` and `bogie worker` run under it in development only — decided §12.12 | ecosystem |
-| Dev processes (Foreman) | none: two terminals. hivemind on a `Procfile.dev` was built and withdrawn over Ctrl-C orphaning a process — §12.13 | **open** |
+| Dev processes (Foreman) | **goreman**, pinned as a `tool` dep, on a generated `Procfile.dev`; `bin/dev` and `bogie dev`. hivemind was tried first and withdrawn over Ctrl-C orphaning a process — §12.13 | ecosystem |
 | Logging | `log/slog` | stdlib |
 | Tool versions | Go 1.25+ for the tool (what gin v1.12 needs), Go 1.26+ for a generated app (what sqlc v1.31 needs); `tool` directive in `go.mod` | ecosystem |
 | Project generator | **bogie new** | **gap** |
@@ -257,7 +257,7 @@ Commands, v1:
     bogie g policy post                           # authorization: one function per action, deny except the owner
     bogie g scaffold post title:string --policy   # the same, called from the service, 403 on a denial
     bogie d controller posts            # destroy what g created
-    bogie server | worker | test | lint
+    bogie server | worker | dev | test | lint
     bogie db:create | db:drop | db:prepare | db:reset | db:seed | db:status
     bogie db:migrate | db:migrate:status | db:rollback | db:migrate:redo | db:version
     bogie credentials:edit [-e production] | credentials:show
@@ -1160,9 +1160,44 @@ best metaphor for a scaffold, but a common word), **Ballast**, **Turnout**,
     **Foreman is not adopted**, as issue #11 proposed it: it is a Ruby gem,
     and a fresh clone must need only Go.
 
-13. **`bin/dev` and `Procfile.dev`.** **Tried 2026-10-06 and withdrawn
-    before release: hivemind on a `Procfile.dev`, with `--jobs` only.** The
-    design was right and the implementation worked; it is the shutdown that
+13. **`bin/dev` and `Procfile.dev`.** **Decided 2026-12-12 (issue #63): goreman,
+    pinned as a `tool` dep, on a `Procfile.dev` that every app has; `bin/dev` and
+    `bogie dev` run it.** The direction (Mac) was that Bogie is a generator and
+    should wire a tool that exists rather than write a process runner. An
+    earlier attempt with hivemind (2026-10-06) was withdrawn; its record is kept
+    below because it is why `bin/ci` now stops `bin/dev` repeatedly and looks for
+    what is left.
+
+    **What ships.** `Procfile.dev` in every app (`web: bogie server`, and
+    `worker: bogie worker` with `--jobs`, or when `g job` enables jobs later: the
+    line is appended to the file as it is, once, never merged, since the file is
+    the developer's); `bin/dev` (`exec go tool goreman -f Procfile.dev
+    -rpc-server=false start "$@"`); `bogie dev [FLAGS] [PROCESS...]`, a proxy like
+    `server`, run under the same signal forwarder, that sorts goreman's flags
+    from the process names; `github.com/mattn/goreman v0.3.19` under the `tool`
+    directive (never imported, so never compiled into the binary); `Procfile.dev`
+    in `.dockerignore` (`bin/` was already there); a doctor check for the tool where
+    a `Procfile.dev` is; and `app:update` brings both files and `go get -tool`s
+    goreman into an older app.
+
+    **Two choices made on purpose.** `-rpc-server=false`: goreman otherwise
+    listens on §0.0.0.0:8555` for start and stop commands from anyone on the
+    network, and two apps started together fight over the port; nothing Bogie
+    does uses it. And goreman's habit of setting `PORT` (5000, 5100, ...) in each
+    process is left alone: the app reads `SERVER_ADDR`, not `PORT`.
+
+    **Why it differs from the hivemind attempt.** There the signal was lost
+    inside Air and the binary was orphaned. Goreman also starts each process in
+    a group of its own, but `bogie server` and `bogie worker` forward a stop to
+    the whole group of the Air they run (`runStoppable`), so Air and the binary
+    it built are interrupted together. That was measured rather than assumed:
+    12 of 12 Ctrl-C cycles through a real pty stopped in under a second with
+    nothing left, and `bin/ci` runs five more (SIGINT to the group four times,
+    SIGTERM to `bin/dev` alone once), then `bogie dev`, checking by working
+    directory that no Air, binary or port survives. If that step ever flakes,
+    the rate belongs here.
+
+    **The hivemind attempt, kept.** The design was right and the implementation worked; it is the shutdown that
     does not, and the measurements are here so the next attempt starts from
     them rather than repeating them.
 

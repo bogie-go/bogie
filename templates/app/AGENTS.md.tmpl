@@ -20,6 +20,7 @@ and nothing else.
     make g_migration_<name>   author a migration (go tool goose)
     make server         run the HTTP server (go run . serve); migrates at boot
     bogie server        the same, with live reload in development (Air)
+    bin/dev             bogie dev: every process in Procfile.dev together{{if .Jobs}} (server and worker){{end}}, prefixed; Ctrl-C stops them all
     bogie console       a Go prompt with ctx, s (the store) and models loaded (bogie c)
     bogie runner FILE   run a Go file (script/NAME.go; bogie g script NAME) with those same names, compiled
     make test           go test -p 1 -race -cover ./...
@@ -39,7 +40,10 @@ In development
 and restarts the process; `.air.toml` holds the settings and deleting it
 turns reload off. `make server` never reloads, which is the thing to run
 when you want one boot and one set of logs.{{if .Jobs}} The worker is a second
-process in a second terminal: `bogie worker`, which reloads the same way.{{end}} A newer Bogie moves the
+process, `bogie worker`, which reloads the same way.{{end}} `bin/dev` (`bogie dev`) runs the
+processes of `Procfile.dev` together with goreman (`go tool goreman`, pinned in go.mod
+beside Air, development only): add a line there for any other dev process, and
+`bin/dev web` starts one by name. A newer Bogie moves the
 app to its layout with `bogie app:update`, a three-way merge of the files the
 templates produce against the version `bogie.toml` records; your edits and
 everything the generators wrote are kept, and a real overlap leaves conflict

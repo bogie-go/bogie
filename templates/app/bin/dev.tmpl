@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# bin/dev: the web server{{if .Jobs}} and the worker{{end}} together, for development.
+#
+# Runs every process in Procfile.dev with goreman, the Foreman clone for Go,
+# pinned in go.mod like Air: `go tool goreman`, nothing to install. Ctrl-C
+# stops them all. `bin/dev web` starts just that one.
+#
+# -rpc-server=false: goreman otherwise opens a control port on 0.0.0.0:8555
+# that anyone on the network can send start/stop commands to, and two apps
+# started at once would fight over it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+exec go tool goreman -f Procfile.dev -rpc-server=false start "$@"

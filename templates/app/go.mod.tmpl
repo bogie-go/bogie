@@ -8,6 +8,7 @@ require (
 	github.com/gin-gonic/gin v1.12.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.10.0
+	github.com/mattn/goreman v0.3.19
 	github.com/onsi/ginkgo/v2 v2.33.1
 	github.com/onsi/gomega v1.44.0
 	github.com/pressly/goose/v3 v3.27.3{{if .Jobs}}
@@ -16,9 +17,9 @@ require (
 )
 
 // Pinned here so a fresh clone needs only Go: `go tool goose`, `go tool
-// sqlc` and the live reload `bogie server` uses, never a global install
-// that drifts from what the binary embeds or what the committed models
-// were generated with.
+// sqlc`, the live reload `bogie server` uses and the `goreman` behind
+// `bin/dev`, never a global install that drifts from what the binary embeds
+// or what the committed models were generated with.
 //
 // The interpreter and line editor behind `bogie console` are not here: the
 // console host is a module of its own under .bogie/ (see bogie console), so
@@ -26,6 +27,7 @@ require (
 tool (
 	github.com/air-verse/air
 	github.com/bogie-go/credentials/cmd/credentials
+	github.com/mattn/goreman
 	github.com/pressly/goose/v3/cmd/goose
 	github.com/sqlc-dev/sqlc/cmd/sqlc
 )

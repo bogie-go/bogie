@@ -670,6 +670,11 @@ func enableJobs(root string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Procfile.dev is the developer's to edit (more processes, other
+	// commands), so it is not merged: wireJobs adds the worker line to
+	// whatever is on disk, once.
+	delete(base, procfile)
+	delete(theirs, procfile)
 	results, err := merge(ours, base, theirs, "without jobs", "with jobs")
 	if err != nil {
 		return fmt.Errorf("enable jobs: %w", err)
@@ -775,6 +780,12 @@ func wireJobs(root string, out io.Writer, conflicted map[string]bool) error {
 		}
 	}
 
+	if added, err := ensureWorkerProcess(root); err != nil {
+		fail(err)
+	} else if added {
+		say("%12s  %s: %s\n", "insert", procfile, workerProcess)
+	}
+
 	if err := rewriteJobs(root, true); err != nil {
 		errs = append(errs, err)
 	} else {
@@ -785,6 +796,36 @@ func wireJobs(root string, out io.Writer, conflicted map[string]bool) error {
 		fail(fmt.Errorf("go mod tidy: %w", err))
 	}
 	return errors.Join(errs...)
+}
+
+// workerProcess is the Procfile.dev line a --jobs app has for its worker.
+const workerProcess = "worker: bogie worker"
+
+// ensureWorkerProcess adds the worker to Procfile.dev when the app has one and
+// it does not run a worker yet, so bin/dev starts the job queue as well as
+// the server. Any line naming a worker process counts, even one the developer
+// changed, and a commented-out line does not: running this twice adds nothing.
+// An app with no Procfile.dev (made before bin/dev) is left for app:update to
+// give one. It reports whether it wrote the line.
+func ensureWorkerProcess(root string) (bool, error) {
+	path := filepath.Join(root, procfile)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if name, _, ok := strings.Cut(strings.TrimSpace(line), ":"); ok && strings.TrimSpace(name) == "worker" {
+			return false, nil
+		}
+	}
+	src := string(b)
+	if src != "" && !strings.HasSuffix(src, "\n") {
+		src += "\n"
+	}
+	return true, os.WriteFile(path, []byte(src+workerProcess+"\n"), 0o644)
 }
 
 // goIn runs a go command in the app.
