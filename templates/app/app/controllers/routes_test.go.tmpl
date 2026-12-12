@@ -13,6 +13,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"{{.Module}}/app/controllers"
+	"{{.Module}}/app/middlewares"
 	"{{.Module}}/config"
 	"{{.Module}}/public"
 )
@@ -164,5 +165,46 @@ var _ = Describe("the server's routes", func() {
 
 		Expect(rec.Code).To(Equal(http.StatusInternalServerError))
 		Expect(rec.Body.String()).To(ContainSubstring("500 Internal Server Error"))
+	})
+
+	// The development SQL profiler is mounted when app/application.go gives
+	// the server one (development only; see middlewares.ProfilerEnabled), and
+	// nothing of it exists without.
+	Describe("the SQL profiler", func() {
+		server := func(env string, p *middlewares.Profiler) *controllers.Server {
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			s := controllers.NewServer(config.Config{Env: env, Server: config.ServerConfig{Addr: ":0", LogLevel: "info"}}, log)
+			// Every controller and namespace field filled, as in testServer.
+			fields := reflect.ValueOf(s).Elem()
+			for i := range fields.NumField() {
+				if f := fields.Field(i); f.Kind() == reflect.Pointer && f.IsNil() && f.CanSet() {
+					f.Set(reflect.New(f.Type().Elem()))
+				}
+			}
+			s.UseProfiler(p)
+			s.SetupRoutes()
+			return s
+		}
+
+		It("times every request but /healthz and lists them at /__profiler", func() {
+			s := server(config.EnvDevelopment, middlewares.NewProfiler())
+
+			Expect(get(s, "/healthz").Header().Get("Server-Timing")).To(BeEmpty())
+			missing := get(s, "/nothing-here")
+			Expect(missing.Code).To(Equal(http.StatusNotFound))
+			Expect(missing.Header().Get("Server-Timing")).To(HavePrefix("total;dur="))
+
+			page := get(s, middlewares.ProfilerPath)
+			Expect(page.Code).To(Equal(http.StatusOK))
+			Expect(page.Body.String()).To(ContainSubstring("/nothing-here"))
+			Expect(page.Body.String()).NotTo(ContainSubstring("/healthz</span>"))
+		})
+
+		It("is not there without a profiler, as in production", func() {
+			s := server(config.EnvProduction, nil)
+
+			Expect(get(s, middlewares.ProfilerPath).Code).To(Equal(http.StatusNotFound))
+			Expect(get(s, "/nothing-here").Header().Get("Server-Timing")).To(BeEmpty())
+		})
 	})
 })

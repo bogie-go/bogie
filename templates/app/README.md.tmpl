@@ -48,6 +48,14 @@ The interpreter (yaegi) lacks inferred generic calls and most of `slices` and
 invisible to `go build ./...`, `go vet` and the linters; see script/README.md). Both generate what they need under `.bogie/`, which is
 gitignored and not part of the image.
 
+## Profiling SQL in development
+
+`bogie server` profiles every request's SQL: a `Server-Timing` header, one
+line per request in the terminal (with an N+1 warning when a query repeats 3
+or more times), and the last 100 requests at
+[localhost:8080/__profiler](http://localhost:8080/__profiler).
+`BOGIE_PROFILER=false` turns it off. Production never has it.
+
 ## Your own Postgres, without Docker
 
 `make up` runs the bundled Postgres; any Postgres the app can reach will do.

@@ -21,7 +21,7 @@ step() {
   printf '\n\033[1m== %s\033[0m\n' "$name"
   t=$(date +%s)
   case "$command" in
-    lint|signoff|scaffold|image|generators|serves|reloads|console|updates|teardown|jobs|teardown_jobs|hyphen|teardown_hyphen) "$command" ;;
+    lint|signoff|scaffold|image|generators|serves|reloads|console|updates|teardown|jobs|teardown_jobs|hyphen|profiler|teardown_hyphen) "$command" ;;
     *) sh -c "$command" ;;
   esac
   if [ $? -eq 0 ]; then
@@ -389,6 +389,56 @@ hyphen() {
   echo "bogie-console-demo: adduser takes the name, own bin/ci green, serves in development, console starts"
 }
 
+# The development SQL profiler, on the hyphenated app (it has a posts
+# scaffold and a migrated development database by now). In development a
+# request that runs SQL answers with Server-Timing and shows up at
+# /__profiler with its query; in production there is no /__profiler (404)
+# and no Server-Timing, even with BOGIE_PROFILER=true asking for them.
+profiler() {
+  dir="$CI_HYPHEN_DIR/bogie-console-demo"
+  [ -d "$dir" ] || { echo "no hyphenated app"; return 1; }
+  cd "$dir" || return 1
+  url='postgres://postgres:postgres@localhost:5440/bogie_console_demo_development?sslmode=disable'
+  profiler_up() {
+    i=0
+    until curl -fs "localhost:18083/healthz" >/dev/null 2>&1; do
+      i=$((i + 1))
+      [ $i -ge 60 ] && return 1
+      sleep 0.5
+    done
+  }
+  profiler_stop() {
+    kill $pid 2>/dev/null; wait $pid 2>/dev/null
+    pkill -f "go-build.*/bogie-console-demo serve" 2>/dev/null
+    i=0
+    while curl -fs localhost:18083/healthz >/dev/null 2>&1 && [ $i -lt 20 ]; do i=$((i + 1)); sleep 0.5; done
+  }
+
+  env -u BOGIE_CONSOLE_DEMO_ENV -u BOGIE_PROFILER SERVER_ADDR=:18083 go run . serve >"$CI_HYPHEN_DIR/profiler.log" 2>&1 &
+  pid=$!
+  profiler_up || { echo "did not come up in development"; cat "$CI_HYPHEN_DIR/profiler.log"; profiler_stop; cd "$OLDPWD"; return 1; }
+  timing=$(curl -fs -D - -o /dev/null localhost:18083/posts | tr -d '' | sed -n 's/^[Ss]erver-[Tt]iming: //p')
+  page=$(curl -fs localhost:18083/__profiler)
+  profiler_stop
+  echo "development: GET /posts Server-Timing: $timing"
+  echo "$timing" | grep -Eq '^total;dur=[0-9.]+, sql;dur=[0-9.]+;desc="[1-9][0-9]* queries"$' || { echo "no Server-Timing with the SQL in development"; cat "$CI_HYPHEN_DIR/profiler.log"; cd "$OLDPWD"; return 1; }
+  echo "$page" | grep -q 'FROM posts' || { echo "/__profiler does not show the posts query"; cd "$OLDPWD"; return 1; }
+  grep -q 'GET /posts 200 in .* 1 SQL' "$CI_HYPHEN_DIR/profiler.log" || { echo "no profiler line in the terminal"; cat "$CI_HYPHEN_DIR/profiler.log"; cd "$OLDPWD"; return 1; }
+
+  # Production behaviour against the same database, asking for the profiler.
+  BOGIE_CONSOLE_DEMO_ENV=production BOGIE_PROFILER=true DATABASE_URL="$url" CONTROL_SECRET=ci-secret-ci-secret-ci-secret-ci-secret \
+    SERVER_ADDR=:18083 go run . serve >"$CI_HYPHEN_DIR/profiler-production.log" 2>&1 &
+  pid=$!
+  profiler_up || { echo "did not come up in production"; cat "$CI_HYPHEN_DIR/profiler-production.log"; profiler_stop; cd "$OLDPWD"; return 1; }
+  code=$(curl -s -o /dev/null -w '%{http_code}' localhost:18083/__profiler)
+  headers=$(curl -fs -D - -o /dev/null localhost:18083/posts | tr -d '')
+  profiler_stop
+  cd "$OLDPWD" || return 1
+  [ "$code" = 404 ] || { echo "production: GET /__profiler = $code, want 404"; return 1; }
+  if echo "$headers" | grep -qi '^server-timing:'; then echo "production: Server-Timing is set"; return 1; fi
+  echo "development: Server-Timing and /__profiler with the SQL; production with BOGIE_PROFILER=true: /__profiler 404, no Server-Timing"
+}
+
 teardown_hyphen() {
   [ -f "$CI_HYPHEN_DIR/bogie-console-demo/docker-compose.yml" ] || { echo "nothing to tear down"; return 0; }
   (cd "$CI_HYPHEN_DIR/bogie-console-demo" && docker compose down -v --remove-orphans)
@@ -632,6 +682,7 @@ step "Generated app: tear down"     "teardown"
 step "With --jobs: scaffold, g job, d job, its own bin/ci" "jobs"
 step "With --jobs: tear down"       "teardown_jobs"
 step "Hyphenated app name: bogie new bogie-console-demo, its own bin/ci, boots" "hyphen"
+step "Dev SQL profiler: on in development, absent in production" "profiler"
 step "Hyphenated app name: tear down" "teardown_hyphen"
 
 printf '\n'

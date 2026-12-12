@@ -1,0 +1,90 @@
+package adapter_test
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"{{.Module}}/config"
+	"{{.Module}}/db/adapter"
+)
+
+// The two ways to watch the Store's SQL: WithQueryLog (bogie console) and
+// WithQueryObserver (the development profiler, which needs the context).
+var _ = Describe("the query hooks", func() {
+	type seen struct {
+		sql  string
+		args []any
+		err  error
+		tag  any
+	}
+	type tagKey struct{}
+
+	var (
+		mu       sync.Mutex
+		logged   []seen
+		observed []seen
+	)
+
+	open := func(opts ...adapter.OpenOption) *adapter.Store {
+		GinkgoT().Setenv(config.EnvVar, config.EnvTest)
+		cfg, err := config.Load()
+		Expect(err).NotTo(HaveOccurred())
+		s, err := adapter.Open(context.Background(), cfg.Database.URL, opts...)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(s.Close)
+		return s
+	}
+	queryLog := adapter.WithQueryLog(func(sql string, args []any, _ time.Duration, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		logged = append(logged, seen{sql: sql, args: args, err: err})
+	})
+	queryObserver := adapter.WithQueryObserver(func(ctx context.Context, sql string, args []any, _ time.Duration, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		observed = append(observed, seen{sql: sql, args: args, err: err, tag: ctx.Value(tagKey{})})
+	})
+
+	BeforeEach(func() {
+		logged, observed = nil, nil
+	})
+
+	It("tells both of every statement when both are given", func() {
+		s := open(queryLog, queryObserver)
+		ctx := context.WithValue(context.Background(), tagKey{}, "request-1")
+
+		Expect(s.Exec(ctx, "SELECT $1::int", 7)).To(Succeed())
+		Expect(s.Exec(ctx, "SELECT nope")).NotTo(Succeed())
+
+		Expect(logged).To(HaveLen(2))
+		Expect(observed).To(HaveLen(2))
+		Expect(logged[0].sql).To(Equal("SELECT $1::int"))
+		Expect(logged[0].args).To(Equal([]any{7}))
+		Expect(observed[0].sql).To(Equal("SELECT $1::int"))
+		Expect(observed[0].tag).To(Equal("request-1"), "the observer sees the caller's context")
+		Expect(logged[1].err).To(HaveOccurred())
+		Expect(observed[1].err).To(HaveOccurred())
+	})
+
+	It("keeps WithQueryLog working on its own, as bogie console uses it", func() {
+		s := open(queryLog)
+
+		Expect(s.Exec(context.Background(), "SELECT 1")).To(Succeed())
+
+		Expect(logged).To(HaveLen(1))
+		Expect(observed).To(BeEmpty())
+	})
+
+	It("runs WithQueryObserver on its own", func() {
+		s := open(queryObserver)
+
+		Expect(s.Exec(context.Background(), "SELECT 1")).To(Succeed())
+
+		Expect(observed).To(HaveLen(1))
+		Expect(logged).To(BeEmpty())
+	})
+})

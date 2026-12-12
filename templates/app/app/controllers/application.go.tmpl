@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"{{.Module}}/app/middlewares"
 	"{{.Module}}/config"
 )
 
@@ -22,6 +23,11 @@ import (
 // adding a controller is one line here, one in app/application.go and one in
 // routes.go, and never a changed function signature.
 type Server struct {
+	// profiler is the development SQL profiler (UseProfiler), mounted by
+	// SetupRoutes; nil, and nothing mounted, wherever it is off: always in
+	// production. Unexported, so it is not taken for a controller.
+	profiler *middlewares.Profiler
+
 	Config config.Config
 	Router *gin.Engine
 	Log    *slog.Logger
@@ -45,6 +51,11 @@ func NewServer(cfg config.Config, log *slog.Logger) *Server {
 
 	return &Server{Config: cfg, Router: gin.New(), Log: log}
 }
+
+// UseProfiler gives the server the development SQL profiler, for
+// SetupRoutes to mount. app/application.go passes it what
+// middlewares.ProfilerFromEnv returned: nil in production.
+func (s *Server) UseProfiler(p *middlewares.Profiler) { s.profiler = p }
 
 // Start serves until ctx is cancelled, then drains.
 //

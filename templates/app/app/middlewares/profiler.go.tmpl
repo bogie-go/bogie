@@ -1,0 +1,349 @@
+package middlewares
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"{{.Module}}/config"
+)
+
+// The development SQL profiler: per request, the time it took and every
+// statement the Store ran for it, as a Server-Timing header, one line in the
+// terminal (with a warning when the same query runs over and over, the N+1
+// shape) and a page at /__profiler with the last requests and their SQL.
+//
+// It is a development tool and is built only there: in production there is no
+// Profiler at all, so no middleware, no /__profiler route and no query observer
+// on the pool. See ProfilerEnabled for the exact rule.
+
+// ProfilerVar switches the profiler: "false" turns it off in development,
+// "true" turns it on for a staging deployment. Production ignores it.
+const ProfilerVar = "BOGIE_PROFILER"
+
+// ProfilerPath is the dashboard. It and /healthz are never profiled.
+const ProfilerPath = "/__profiler"
+
+// ProfilerCapacity is how many requests the dashboard keeps, newest first.
+const ProfilerCapacity = 100
+
+// NPlusOneThreshold is how many times one query shape may run in a request
+// before it is reported as N+1.
+const NPlusOneThreshold = 3
+
+// ProfilerEnabled is the whole rule. On in development unless
+// BOGIE_PROFILER=false; on in staging (production behaviour reading the
+// staging credentials, see config/config.go) only with BOGIE_PROFILER=true;
+// never in production, never in test.
+func ProfilerEnabled(env, credentials, flag string) bool {
+	switch {
+	case env == config.EnvDevelopment:
+		return flag != "false"
+	case env == config.EnvProduction && credentials == "staging":
+		return flag == "true"
+	default:
+		return false
+	}
+}
+
+// ProfilerFromEnv is the profiler this process should have, or nil. It reads
+// the environment the way config.Load does, because it is decided before Boot
+// opens the pool the profiler observes.
+func ProfilerFromEnv() *Profiler {
+	env := os.Getenv(config.EnvVar)
+	if env == "" {
+		env = config.EnvDevelopment
+	}
+	credentials := os.Getenv(config.CredentialsVar)
+	if credentials == "" {
+		credentials = env
+	}
+	if !ProfilerEnabled(env, credentials, os.Getenv(ProfilerVar)) {
+		return nil
+	}
+	return NewProfiler()
+}
+
+// Profiler keeps the last ProfilerCapacity requests. Its zero value is ready
+// to use, and it is safe for concurrent requests.
+type Profiler struct {
+	mu   sync.Mutex
+	ring []RequestProfile
+	next int
+}
+
+// NewProfiler returns an empty profiler.
+func NewProfiler() *Profiler { return &Profiler{} }
+
+// ProfiledQuery is one statement a request ran.
+type ProfiledQuery struct {
+	SQL      string
+	Shape    string
+	Args     string
+	Offset   time.Duration // from the start of the request to the start of the query
+	Duration time.Duration
+	Err      string
+}
+
+// RequestProfile is one request: what it asked for, how it ended and the SQL
+// it ran.
+type RequestProfile struct {
+	ID      string
+	Method  string
+	Path    string
+	Status  int
+	At      time.Time
+	Total   time.Duration
+	Queries []ProfiledQuery
+}
+
+// liveProfile is a request's profile while the request runs, on its
+// context. Queries can run on other goroutines than the handler's, so every
+// read and write holds mu.
+type liveProfile struct {
+	mu sync.Mutex
+	p  RequestProfile
+}
+
+type profileKey struct{}
+
+func profileFrom(ctx context.Context) *liveProfile {
+	lp, _ := ctx.Value(profileKey{}).(*liveProfile)
+	return lp
+}
+
+// ProfileFrom is the profile so far of the request ctx belongs to, and
+// whether it is being profiled at all.
+func ProfileFrom(ctx context.Context) (RequestProfile, bool) {
+	lp := profileFrom(ctx)
+	if lp == nil {
+		return RequestProfile{}, false
+	}
+	return lp.snapshot(), true
+}
+
+// Observe is the query observer the Store calls (adapter.WithQueryObserver)
+// once a statement has finished. A statement run outside a profiled request,
+// at boot or from a job, is ignored.
+func (p *Profiler) Observe(ctx context.Context, sql string, args []any, d time.Duration, err error) {
+	lp := profileFrom(ctx)
+	if lp == nil {
+		return
+	}
+	q := ProfiledQuery{SQL: sql, Shape: QueryShape(sql), Args: profilerArgs(args), Duration: d}
+	if err != nil {
+		q.Err = err.Error()
+	}
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	q.Offset = max(time.Since(lp.p.At)-d, 0)
+	lp.p.Queries = append(lp.p.Queries, q)
+}
+
+// QueryShape is a statement with its whitespace collapsed, so the same query
+// written twice compares equal. Placeholders ($1, $2) stay as they are: the
+// values never reach the SQL, so one shape is one query however its
+// arguments vary.
+func QueryShape(sql string) string { return strings.Join(strings.Fields(sql), " ") }
+
+// SQLTime is the time spent in the database, summed.
+func (rp RequestProfile) SQLTime() time.Duration {
+	var total time.Duration
+	for _, q := range rp.Queries {
+		total += q.Duration
+	}
+	return total
+}
+
+// RepeatedQuery is a query shape and how many times it ran.
+type RepeatedQuery struct {
+	Shape string
+	Count int
+}
+
+// NPlusOne lists every shape that ran NPlusOneThreshold times or more, in
+// the order each first ran.
+func (rp RequestProfile) NPlusOne() []RepeatedQuery {
+	counts := map[string]int{}
+	var order []string
+	for _, q := range rp.Queries {
+		if counts[q.Shape] == 0 {
+			order = append(order, q.Shape)
+		}
+		counts[q.Shape]++
+	}
+	var out []RepeatedQuery
+	for _, shape := range order {
+		if counts[shape] >= NPlusOneThreshold {
+			out = append(out, RepeatedQuery{Shape: shape, Count: counts[shape]})
+		}
+	}
+	return out
+}
+
+// snapshot copies the profile so far, for a header written mid-request or
+// for the ring once it is done.
+func (lp *liveProfile) snapshot() RequestProfile {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	rp := lp.p
+	rp.Queries = append([]ProfiledQuery(nil), lp.p.Queries...)
+	return rp
+}
+
+// ServerTiming is the Server-Timing header value for a request that has
+// taken total so far.
+func (rp RequestProfile) ServerTiming(total time.Duration) string {
+	return fmt.Sprintf("total;dur=%s, sql;dur=%s;desc=\"%d queries\"", profilerMS(total), profilerMS(rp.SQLTime()), len(rp.Queries))
+}
+
+// Profiled reports whether a request path is recorded: the dashboard and the
+// load balancer's health check are not.
+func Profiled(path string) bool {
+	return path != "/healthz" && path != ProfilerPath && !strings.HasPrefix(path, ProfilerPath+"/")
+}
+
+// Middleware profiles every request but the dashboard and /healthz: it puts
+// a RequestProfile on the request's context, writes Server-Timing as the
+// headers go out, records the request and prints one line for it.
+func (p *Profiler) Middleware(log *slog.Logger) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !Profiled(c.Request.URL.Path) {
+			c.Next()
+			return
+		}
+		lp := &liveProfile{p: RequestProfile{ID: c.GetString("request_id"), Method: c.Request.Method, Path: c.Request.URL.Path, At: time.Now()}}
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), profileKey{}, lp))
+		c.Writer = &timingWriter{ResponseWriter: c.Writer, profile: lp}
+		c.Next()
+
+		lp.mu.Lock()
+		lp.p.Status = c.Writer.Status()
+		lp.p.Total = time.Since(lp.p.At)
+		lp.mu.Unlock()
+		done := lp.snapshot()
+		p.add(done)
+		p.print(c.Request.Context(), log, done)
+	}
+}
+
+// print is the request's line in the terminal: one line, a warning when it
+// ran a query shape over and over.
+func (p *Profiler) print(ctx context.Context, log *slog.Logger, rp RequestProfile) {
+	msg := fmt.Sprintf("%s %s %d in %sms · %d SQL (%sms)", rp.Method, rp.Path, rp.Status, profilerMS(rp.Total), len(rp.Queries), profilerMS(rp.SQLTime()))
+	repeated := rp.NPlusOne()
+	if len(repeated) == 0 {
+		log.InfoContext(ctx, msg, "profiler", ProfilerPath)
+		return
+	}
+	worst := repeated[0]
+	for _, r := range repeated[1:] {
+		if r.Count > worst.Count {
+			worst = r
+		}
+	}
+	log.WarnContext(ctx, msg+fmt.Sprintf(" · N+1: %dx %s", worst.Count, profilerClip(worst.Shape, 120)),
+		"profiler", ProfilerPath, "n_plus_one", len(repeated))
+}
+
+// add records a finished request, overwriting the oldest once full.
+func (p *Profiler) add(rp RequestProfile) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.ring) < ProfilerCapacity {
+		p.ring = append(p.ring, rp)
+		return
+	}
+	p.ring[p.next] = rp
+	p.next = (p.next + 1) % ProfilerCapacity
+}
+
+// Recent is the recorded requests, newest first.
+func (p *Profiler) Recent() []RequestProfile {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := len(p.ring)
+	out := make([]RequestProfile, 0, n)
+	for i := range n {
+		// Until the ring is full the newest is the last appended; after,
+		// it is the slot just before next.
+		j := n - 1 - i
+		if n == ProfilerCapacity {
+			j = (p.next - 1 - i + 2*n) % n
+		}
+		out = append(out, p.ring[j])
+	}
+	return out
+}
+
+// timingWriter adds Server-Timing just before the headers go out. After
+// c.Next() is too late: c.JSON has already written them.
+type timingWriter struct {
+	gin.ResponseWriter
+	profile *liveProfile
+	done    bool
+}
+
+func (w *timingWriter) timing() {
+	if w.done || w.Written() {
+		return
+	}
+	w.done = true
+	rp := w.profile.snapshot()
+	w.Header().Set("Server-Timing", rp.ServerTiming(time.Since(rp.At)))
+}
+
+func (w *timingWriter) WriteHeader(code int) {
+	w.timing()
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *timingWriter) WriteHeaderNow() {
+	w.timing()
+	w.ResponseWriter.WriteHeaderNow()
+}
+
+func (w *timingWriter) Write(b []byte) (int, error) {
+	w.timing()
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *timingWriter) WriteString(s string) (int, error) {
+	w.timing()
+	return w.ResponseWriter.WriteString(s)
+}
+
+func (w *timingWriter) Flush() {
+	w.timing()
+	w.ResponseWriter.Flush()
+}
+
+// ms is a duration in milliseconds with one decimal, as Server-Timing and
+// the terminal line show it.
+func profilerMS(d time.Duration) string {
+	return fmt.Sprintf("%.1f", float64(d.Microseconds())/1000)
+}
+
+func profilerArgs(args []any) string {
+	if len(args) == 0 {
+		return ""
+	}
+	parts := make([]string, len(args))
+	for i, a := range args {
+		parts[i] = profilerClip(fmt.Sprintf("%v", a), 60)
+	}
+	return profilerClip("["+strings.Join(parts, ", ")+"]", 300)
+}
+
+func profilerClip(s string, n int) string {
+	if len([]rune(s)) <= n {
+		return s
+	}
+	return string([]rune(s)[:n]) + "…"
+}

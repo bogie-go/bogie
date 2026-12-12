@@ -269,6 +269,15 @@ pushing; on a clean tree a green run signs off the commit.
 
 ## Loose ends
 
+- **Dev SQL profiler (#59 stage 1), on `feat/dev-sql-profiler`, unreleased.**
+  `adapter.WithQueryObserver` / `app.WithQueryObserver` beside
+  `WithQueryLog`; `app/middlewares/profiler.go` and `profiler_dashboard.go`
+  in new apps (old apps get them from `bogie app:update`): Server-Timing, one
+  terminal line per request with an N+1 warning (a shape ≥ 3 times),
+  `/__profiler` over the last 100 requests. Development by default, staging
+  with `BOGIE_PROFILER=true`, never production (DESIGN §12.14). `bin/ci` has
+  a "Dev SQL profiler" step on the hyphenated app. Stage 2, the corner badge
+  on HTML responses, is next.
 - **Launch essay**, drafted, needs the author's edits on four facts (city, the
   company link, "in production", file counts):
   https://claude.ai/code/artifact/7be1e8e6-8b29-4822-9627-134dc1bac8b8

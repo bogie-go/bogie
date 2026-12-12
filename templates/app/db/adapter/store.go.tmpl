@@ -28,7 +28,8 @@ type Store struct {
 type OpenOption func(*openOptions)
 
 type openOptions struct {
-	queryLog func(sql string, args []any, d time.Duration, err error)
+	queryLog      func(sql string, args []any, d time.Duration, err error)
+	queryObserver func(ctx context.Context, sql string, args []any, d time.Duration, err error)
 }
 
 // WithQueryLog reports every statement the Store runs, once it has finished:
@@ -39,6 +40,16 @@ type openOptions struct {
 // concurrently. Without it Open takes the plain path, with no tracer at all.
 func WithQueryLog(fn func(sql string, args []any, d time.Duration, err error)) OpenOption {
 	return func(o *openOptions) { o.queryLog = fn }
+}
+
+// WithQueryObserver is WithQueryLog with the context the statement ran
+// under, for the development SQL profiler (app/middlewares/profiler.go),
+// which finds the HTTP request a query belongs to on that context: a
+// handler passes c.Request.Context() to the Store, and so to the query, with
+// nothing else to do. Same rules as WithQueryLog: plain Go, quick, safe to
+// call concurrently. Both may be given; each is told of every statement.
+func WithQueryObserver(fn func(ctx context.Context, sql string, args []any, d time.Duration, err error)) OpenOption {
+	return func(o *openOptions) { o.queryObserver = fn }
 }
 
 // Open connects and verifies the database is reachable, so a bad URL fails at
@@ -60,23 +71,25 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 }
 
 // newPool is pgxpool.New, plus a tracer on every connection when a query log
-// was asked for.
+// or a query observer was asked for.
 func newPool(ctx context.Context, databaseURL string, o openOptions) (*pgxpool.Pool, error) {
-	if o.queryLog == nil {
+	if o.queryLog == nil && o.queryObserver == nil {
 		return pgxpool.New(ctx, databaseURL)
 	}
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	cfg.ConnConfig.Tracer = queryTracer{log: o.queryLog}
+	cfg.ConnConfig.Tracer = queryTracer{log: o.queryLog, observe: o.queryObserver}
 	return pgxpool.NewWithConfig(ctx, cfg)
 }
 
-// queryTracer is the pgx.QueryTracer behind WithQueryLog. It carries the
-// statement from start to end in the context pgx hands back.
+// queryTracer is the pgx.QueryTracer behind WithQueryLog and
+// WithQueryObserver. It carries the statement from start to end in the
+// context pgx hands back; either callback may be nil.
 type queryTracer struct {
-	log func(sql string, args []any, d time.Duration, err error)
+	log     func(sql string, args []any, d time.Duration, err error)
+	observe func(ctx context.Context, sql string, args []any, d time.Duration, err error)
 }
 
 type queryStart struct {
@@ -92,8 +105,16 @@ func (t queryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 }
 
 func (t queryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if st, ok := ctx.Value(queryStartKey{}).(queryStart); ok {
-		t.log(st.sql, st.args, time.Since(st.at), data.Err)
+	st, ok := ctx.Value(queryStartKey{}).(queryStart)
+	if !ok {
+		return
+	}
+	d := time.Since(st.at)
+	if t.log != nil {
+		t.log(st.sql, st.args, d, data.Err)
+	}
+	if t.observe != nil {
+		t.observe(ctx, st.sql, st.args, d, data.Err)
 	}
 }
 

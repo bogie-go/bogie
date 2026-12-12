@@ -503,6 +503,14 @@ production): `ListPosts (1.2ms)  SELECT ... LIMIT $1  [20]`. `--no-sql` starts
 without it, `sql off` / `sql on` toggle it at the prompt, and `--sql` turns it
 on for piped input, where it is off by default.
 
+In development the server profiles its own SQL (`app/middlewares/profiler.go`):
+every response carries `Server-Timing: total;dur=…, sql;dur=…;desc="N queries"`,
+each request gets one line in the terminal, with an `N+1` warning when one
+query shape ran 3 or more times, and `/__profiler` lists the last 100
+requests with their SQL. It works off `c.Request.Context()`, so always pass
+that to the Store. `BOGIE_PROFILER=false` turns it off; in production it does
+not exist, and a staging deployment gets it only with `BOGIE_PROFILER=true`.
+
 Lines piped in are evaluated in order, so `echo 's.ListPosts(ctx, 20)' |
 bogie console` is a script, and it exits 1 if any line failed. The
 interpreter cannot do inferred generic calls, most of `slices` and `maps`,

@@ -1,0 +1,301 @@
+package middlewares_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"{{.Module}}/app/middlewares"
+	"{{.Module}}/config"
+)
+
+// profiledRouter is a router with the profiler mounted the way routes.go
+// mounts it, and routes that "run" SQL by calling Observe with the request's
+// context, which is what the Store's query observer does.
+func profiledRouter(p *middlewares.Profiler, log *slog.Logger) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(middlewares.RequestID(), p.Middleware(log))
+	r.GET(middlewares.ProfilerPath, p.Dashboard)
+	r.GET("/healthz", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+	query := func(c *gin.Context, sql string, args ...any) {
+		p.Observe(c.Request.Context(), sql, args, 2*time.Millisecond, nil)
+	}
+	r.GET("/posts", func(c *gin.Context) {
+		query(c, "-- name: ListPosts :many\nSELECT id, title FROM posts\nORDER BY id LIMIT $1", 20)
+		c.JSON(http.StatusOK, gin.H{"posts": []string{}})
+	})
+	r.GET("/page", func(c *gin.Context) {
+		query(c, "SELECT 1")
+		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<p>hi</p>"))
+	})
+	r.GET("/nplus1", func(c *gin.Context) {
+		query(c, "SELECT id FROM posts")
+		for i := range 3 {
+			query(c, "SELECT *   FROM comments\n WHERE post_id = $1", i)
+		}
+		query(c, "SELECT * FROM authors WHERE id = $1", 1)
+		query(c, "SELECT * FROM authors WHERE id = $1", 2)
+		c.JSON(http.StatusOK, gin.H{})
+	})
+	r.GET("/broken", func(c *gin.Context) {
+		p.Observe(c.Request.Context(), "SELECT nope", nil, time.Millisecond, errors.New("column nope does not exist"))
+		c.Status(http.StatusInternalServerError)
+	})
+	return r
+}
+
+func profilerGet(r *gin.Engine, path string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	return rec
+}
+
+var profilerQuiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+var _ = Describe("the development SQL profiler", func() {
+	DescribeTable("is on only where ProfilerEnabled says",
+		func(env, credentials, flag string, want bool) {
+			Expect(middlewares.ProfilerEnabled(env, credentials, flag)).To(Equal(want))
+		},
+		Entry("development, by default", config.EnvDevelopment, config.EnvDevelopment, "", true),
+		Entry("development, BOGIE_PROFILER=true", config.EnvDevelopment, config.EnvDevelopment, "true", true),
+		Entry("development, BOGIE_PROFILER=false", config.EnvDevelopment, config.EnvDevelopment, "false", false),
+		Entry("staging, by default", config.EnvProduction, "staging", "", false),
+		Entry("staging, BOGIE_PROFILER=true", config.EnvProduction, "staging", "true", true),
+		Entry("production", config.EnvProduction, config.EnvProduction, "", false),
+		Entry("production, even with BOGIE_PROFILER=true", config.EnvProduction, config.EnvProduction, "true", false),
+		Entry("production with other credentials, even with BOGIE_PROFILER=true", config.EnvProduction, "eu", "true", false),
+		Entry("test", config.EnvTest, config.EnvTest, "", false),
+		Entry("test, BOGIE_PROFILER=true", config.EnvTest, config.EnvTest, "true", false),
+	)
+
+	Describe("ProfilerFromEnv", func() {
+		It("is nil in production whatever BOGIE_PROFILER says", func() {
+			GinkgoT().Setenv(config.EnvVar, config.EnvProduction)
+			GinkgoT().Setenv(config.CredentialsVar, "")
+			GinkgoT().Setenv(middlewares.ProfilerVar, "true")
+			Expect(middlewares.ProfilerFromEnv()).To(BeNil())
+		})
+
+		It("is on in development, the default environment", func() {
+			GinkgoT().Setenv(config.EnvVar, "")
+			GinkgoT().Setenv(config.CredentialsVar, "")
+			GinkgoT().Setenv(middlewares.ProfilerVar, "")
+			Expect(middlewares.ProfilerFromEnv()).NotTo(BeNil())
+		})
+
+		It("is on in staging only when asked", func() {
+			GinkgoT().Setenv(config.EnvVar, config.EnvProduction)
+			GinkgoT().Setenv(config.CredentialsVar, "staging")
+			GinkgoT().Setenv(middlewares.ProfilerVar, "")
+			Expect(middlewares.ProfilerFromEnv()).To(BeNil())
+			GinkgoT().Setenv(middlewares.ProfilerVar, "true")
+			Expect(middlewares.ProfilerFromEnv()).NotTo(BeNil())
+		})
+	})
+
+	Describe("Server-Timing", func() {
+		It("is on a JSON response, written before the headers went out", func() {
+			rec := profilerGet(profiledRouter(middlewares.NewProfiler(), profilerQuiet), "/posts")
+
+			Expect(rec.Code).To(Equal(http.StatusOK))
+			Expect(rec.Header().Get("Server-Timing")).To(MatchRegexp(`^total;dur=[0-9.]+, sql;dur=2\.0;desc="1 queries"$`))
+		})
+
+		It("is on an HTML response", func() {
+			rec := profilerGet(profiledRouter(middlewares.NewProfiler(), profilerQuiet), "/page")
+
+			Expect(rec.Body.String()).To(Equal("<p>hi</p>"))
+			Expect(rec.Header().Get("Server-Timing")).To(ContainSubstring(`desc="1 queries"`))
+		})
+
+		It("is on a response with no body", func() {
+			rec := profilerGet(profiledRouter(middlewares.NewProfiler(), profilerQuiet), "/broken")
+
+			Expect(rec.Code).To(Equal(http.StatusInternalServerError))
+			Expect(rec.Header().Get("Server-Timing")).To(HavePrefix("total;dur="))
+		})
+
+		It("is not on /healthz", func() {
+			rec := profilerGet(profiledRouter(middlewares.NewProfiler(), profilerQuiet), "/healthz")
+
+			Expect(rec.Header().Get("Server-Timing")).To(BeEmpty())
+		})
+	})
+
+	Describe("a request's profile", func() {
+		It("records each query's SQL, shape, duration and error", func() {
+			p := middlewares.NewProfiler()
+			r := profiledRouter(p, profilerQuiet)
+			profilerGet(r, "/posts")
+			profilerGet(r, "/broken")
+
+			recent := p.Recent()
+			Expect(recent).To(HaveLen(2))
+			broken, posts := recent[0], recent[1]
+			Expect(posts.Method).To(Equal(http.MethodGet))
+			Expect(posts.Path).To(Equal("/posts"))
+			Expect(posts.Status).To(Equal(http.StatusOK))
+			Expect(posts.ID).NotTo(BeEmpty(), "the request id")
+			Expect(posts.Queries).To(HaveLen(1))
+			Expect(posts.Queries[0].SQL).To(ContainSubstring("SELECT id, title FROM posts\nORDER BY"))
+			Expect(posts.Queries[0].Shape).To(Equal("-- name: ListPosts :many SELECT id, title FROM posts ORDER BY id LIMIT $1"))
+			Expect(posts.Queries[0].Args).To(Equal("[20]"))
+			Expect(posts.Queries[0].Duration).To(Equal(2 * time.Millisecond))
+			Expect(posts.SQLTime()).To(Equal(2 * time.Millisecond))
+			Expect(broken.Status).To(Equal(http.StatusInternalServerError))
+			Expect(broken.Queries[0].Err).To(Equal("column nope does not exist"))
+		})
+
+		It("ignores queries outside a profiled request", func() {
+			p := middlewares.NewProfiler()
+			p.Observe(context.Background(), "SELECT 1", nil, time.Millisecond, nil)
+
+			_, ok := middlewares.ProfileFrom(context.Background())
+			Expect(ok).To(BeFalse())
+			Expect(p.Recent()).To(BeEmpty())
+		})
+
+		It("is safe for queries on other goroutines", func() {
+			p := middlewares.NewProfiler()
+			r := gin.New()
+			r.Use(p.Middleware(profilerQuiet))
+			r.GET("/fan-out", func(c *gin.Context) {
+				done := make(chan struct{})
+				for i := range 20 {
+					go func() {
+						p.Observe(c.Request.Context(), fmt.Sprintf("SELECT %d", i), nil, time.Microsecond, nil)
+						done <- struct{}{}
+					}()
+				}
+				for range 20 {
+					<-done
+				}
+				c.Status(http.StatusNoContent)
+			})
+			profilerGet(r, "/fan-out")
+
+			Expect(p.Recent()[0].Queries).To(HaveLen(20))
+		})
+	})
+
+	Describe("N+1", func() {
+		It("flags a shape that ran 3 times or more, whitespace collapsed, placeholders kept", func() {
+			p := middlewares.NewProfiler()
+			profilerGet(profiledRouter(p, profilerQuiet), "/nplus1")
+
+			Expect(p.Recent()[0].NPlusOne()).To(Equal([]middlewares.RepeatedQuery{
+				{Shape: "SELECT * FROM comments WHERE post_id = $1", Count: 3},
+			}), "authors ran twice, under the threshold")
+		})
+
+		It("leaves a request with no repeats alone", func() {
+			p := middlewares.NewProfiler()
+			profilerGet(profiledRouter(p, profilerQuiet), "/posts")
+
+			Expect(p.Recent()[0].NPlusOne()).To(BeEmpty())
+		})
+
+		It("is one line in the terminal, with the warning", func() {
+			var out strings.Builder
+			log := slog.New(slog.NewTextHandler(&out, nil))
+			r := profiledRouter(middlewares.NewProfiler(), log)
+			profilerGet(r, "/posts")
+			profilerGet(r, "/nplus1")
+
+			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			Expect(lines).To(HaveLen(2))
+			Expect(lines[0]).To(ContainSubstring("level=INFO"))
+			Expect(lines[0]).To(MatchRegexp(`GET /posts 200 in [0-9.]+ms · 1 SQL \(2\.0ms\)`))
+			Expect(lines[1]).To(ContainSubstring("level=WARN"))
+			Expect(lines[1]).To(ContainSubstring("6 SQL"))
+			Expect(lines[1]).To(ContainSubstring("N+1: 3x SELECT * FROM comments WHERE post_id = $1"))
+		})
+	})
+
+	Describe("the recent requests", func() {
+		It("keeps the last 100, newest first", func() {
+			p := middlewares.NewProfiler()
+			r := gin.New()
+			r.Use(p.Middleware(profilerQuiet))
+			r.GET("/n/:i", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+			for i := range middlewares.ProfilerCapacity + 25 {
+				profilerGet(r, fmt.Sprintf("/n/%d", i))
+			}
+
+			recent := p.Recent()
+			Expect(recent).To(HaveLen(100))
+			Expect(recent[0].Path).To(Equal("/n/124"))
+			Expect(recent[99].Path).To(Equal("/n/25"))
+		})
+
+		It("leave out /healthz and the dashboard itself", func() {
+			var out strings.Builder
+			p := middlewares.NewProfiler()
+			r := profiledRouter(p, slog.New(slog.NewTextHandler(&out, nil)))
+			profilerGet(r, "/healthz")
+			profilerGet(r, middlewares.ProfilerPath)
+			profilerGet(r, middlewares.ProfilerPath+"/anything")
+			profilerGet(r, "/posts")
+
+			Expect(p.Recent()).To(HaveLen(1))
+			Expect(p.Recent()[0].Path).To(Equal("/posts"))
+			Expect(out.String()).NotTo(ContainSubstring("/healthz"))
+			Expect(out.String()).NotTo(ContainSubstring(middlewares.ProfilerPath + " "))
+			Expect(middlewares.Profiled("/healthz")).To(BeFalse())
+			Expect(middlewares.Profiled("/__profiler/x")).To(BeFalse())
+			Expect(middlewares.Profiled("/__profilers")).To(BeTrue())
+		})
+	})
+
+	Describe("/__profiler", func() {
+		It("is one self-contained HTML page with the requests and their SQL", func() {
+			p := middlewares.NewProfiler()
+			r := profiledRouter(p, profilerQuiet)
+			profilerGet(r, "/posts")
+			profilerGet(r, "/nplus1")
+
+			rec := profilerGet(r, middlewares.ProfilerPath)
+			body := rec.Body.String()
+
+			Expect(rec.Code).To(Equal(http.StatusOK))
+			Expect(rec.Header().Get("Content-Type")).To(HavePrefix("text/html"))
+			Expect(body).To(ContainSubstring("<title>SQL profiler</title>"))
+			Expect(body).To(ContainSubstring("/posts"))
+			Expect(body).To(ContainSubstring("SELECT id, title FROM posts ORDER BY id LIMIT $1"))
+			Expect(body).To(ContainSubstring("N+1: 3×"))
+			Expect(body).To(ContainSubstring(`class="request nplus1"`))
+			Expect(body).To(MatchRegexp(`class="bar" style="left: [0-9.]+%; width: [0-9.]+%"`))
+			Expect(body).NotTo(MatchRegexp(`(src|href)="(https?:)?//`), "nothing is fetched from elsewhere")
+			Expect(strings.Index(body, "/nplus1")).To(BeNumerically("<", strings.Index(body, "/posts")), "newest first")
+		})
+
+		It("escapes what it shows", func() {
+			p := middlewares.NewProfiler()
+			r := profiledRouter(p, profilerQuiet)
+			r.GET("/x", func(c *gin.Context) {
+				p.Observe(c.Request.Context(), "SELECT '<script>alert(1)</script>'", nil, time.Millisecond, nil)
+				c.Status(http.StatusNoContent)
+			})
+			profilerGet(r, "/x")
+
+			Expect(profilerGet(r, middlewares.ProfilerPath).Body.String()).NotTo(ContainSubstring("<script>alert(1)"))
+		})
+
+		It("says so when nothing is recorded yet", func() {
+			Expect(profilerGet(profiledRouter(middlewares.NewProfiler(), profilerQuiet), middlewares.ProfilerPath).Body.String()).
+				To(ContainSubstring("Nothing recorded yet"))
+		})
+	})
+})

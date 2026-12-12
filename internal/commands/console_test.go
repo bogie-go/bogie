@@ -209,9 +209,10 @@ func TestBootTakesALoggerOption(t *testing.T) {
 	if !strings.Contains(string(src), "func WithLogger(") || !strings.Contains(string(src), "opts ...BootOption") {
 		t.Error("app.Boot has no logger option")
 	}
-	// The server's call is untouched: the configuration summary, the default logger.
+	// The server's call keeps the configuration summary and the default
+	// logger; its only option is the development profiler's query observer.
 	app, _ := templates.App.ReadFile("app/app/application.go.tmpl")
-	if !strings.Contains(string(app), "Boot(ctx, os.Stderr)") {
+	if !strings.Contains(string(app), "Boot(ctx, os.Stderr, boot...)") || strings.Contains(string(app), "WithLogger(") {
 		t.Error("the server no longer boots with the configuration summary")
 	}
 }

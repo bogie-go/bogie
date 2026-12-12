@@ -1,0 +1,11 @@
+package adapter
+
+import "context"
+
+// Exec runs one statement on the Store's pool, for the external tests of the
+// query hooks: an app's Store has no method of its own until a model is
+// generated.
+func (s *Store) Exec(ctx context.Context, sql string, args ...any) error {
+	_, err := s.pool.Exec(ctx, sql, args...)
+	return err
+}

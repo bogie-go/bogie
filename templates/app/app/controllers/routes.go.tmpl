@@ -20,6 +20,14 @@ func (s *Server) SetupRoutes() {
 		middlewares.Logger(s.Log),
 	)
 
+	// Development only: each request's time and SQL, as a Server-Timing
+	// header, a line in the terminal and the page at /__profiler. Nil, so
+	// none of it, in production. See app/middlewares/profiler.go.
+	if s.profiler != nil {
+		r.Use(s.profiler.Middleware(s.Log))
+		r.GET(middlewares.ProfilerPath, s.profiler.Dashboard)
+	}
+
 	// Unauthenticated, no side effects: what a load balancer polls.
 	r.GET("/healthz", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
 
