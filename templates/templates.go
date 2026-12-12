@@ -25,6 +25,14 @@ var App embed.FS
 //go:embed dev console/repl.go console/highlight.go console/help.go console/sqllog.go
 var Dev embed.FS
 
+// Channels is what `bogie g channel` writes: shared/ is the app/channels
+// package the first channel adds (the hub, the broadcasters and their tests),
+// channel.go.tmpl and channel_test.go.tmpl are one channel. Rendered with
+// text/template, never part of an app until a channel is asked for.
+//
+//go:embed channels
+var Channels embed.FS
+
 // mascot is Bogie's mascot, a gopher and a red gem sharing a mine cart,
 // sized for the welcome page. It travels inline as a data URI: no request
 // leaves the page, and it works before the app has a static file in it.

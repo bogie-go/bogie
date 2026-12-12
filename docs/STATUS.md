@@ -18,6 +18,7 @@ state.
 | `model:sync` and `:null`: follow a hand-written migration into the model, queries, store and factory | **done** 2026-10-29, v0.6.0 (2026-10-30), fixed in v0.6.1; DESIGN §5b |
 | Authorization, status and schedules: `g policy`, `g scaffold --policy`, the token `role` claim and `MintFor`, `db:status`, `g job --every` | **done**, v0.7.0 (2026-11-13) |
 | v1.0.0: the first stable release and the 1.x compatibility promise | **v1.0.0 tagged 2026-11-14**: #41, #42 and #43 merged 2026-11-13; release notes in `docs/release-notes/v1.0.0.md` |
+| WebSocket channels: `bogie g channel` / `d channel`, a Hub and a Postgres LISTEN/NOTIFY `Broadcaster` (#58 Stage 1) | **built** 2026-12-12 on `feat/websocket-channels`, PR open, not merged or tagged; DESIGN §12.15. Stage 2 (Action Cable / Turbo Streams at `/cable`) is next |
 | `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, PR #49; **v1.1.0 tagged 2026-12-11**, notes in `docs/release-notes/v1.1.0.md`; SQL query logging in the console is v1.1.1 (2026-12-11, #55, notes in `docs/release-notes/v1.1.1.md`); DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
 
 ## What works today
@@ -104,6 +105,13 @@ Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
                                                       flat top-level key. Top-level entries are kept
                                                       alphabetical, a group's own keys as typed.
                                                       smtp.address is SMTP_ADDRESS (no app prefix)
+    bogie g channel chat                              app/channels/chat_channel.go, a WebSocket
+                                                      endpoint at /ws/chat?room=..., registered;
+                                                      the first channel adds app/channels (a Hub,
+                                                      a Broadcaster over Postgres LISTEN/NOTIFY so
+                                                      every server's clients get each message, an
+                                                      in-memory one for tests) and
+                                                      coder/websocket; d channel keeps app/channels
     bogie g seed demo_posts                           db/seeds/demo_posts.go, registered above
                                                       // bogie:seeds; db seed re-runs every seed,
                                                       so each one is written to run twice safely

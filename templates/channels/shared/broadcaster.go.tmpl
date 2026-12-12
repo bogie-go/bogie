@@ -1,0 +1,191 @@
+package channels
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"unicode/utf8"
+)
+
+// Broadcaster carries a message published on any server to every subscriber
+// of its topic on every server, the publisher's own included. The Hub is
+// what uses it, so it is declared here, beside the Hub.
+//
+// PostgresBroadcaster is the one the app runs on. To move to Redis or NATS
+// when an app outgrows NOTIFY (thousands of messages a second, or payloads
+// past MaxPayload), write one file with a type that has these three methods
+// and change the line in Start that builds the broadcaster; nothing else
+// knows which one it is.
+type Broadcaster interface {
+	// Publish sends payload to topic's subscribers everywhere. Above
+	// MaxPayload it returns ErrPayloadTooLarge and sends nothing.
+	Publish(ctx context.Context, topic string, payload []byte) error
+	// Subscribe calls fn with every payload published to topic until
+	// unsubscribe is called. fn runs on the broadcaster's goroutine, so it
+	// must not block, and must not change payload, which other subscribers
+	// share.
+	Subscribe(ctx context.Context, topic string, fn func(payload []byte)) (unsubscribe func(), err error)
+	// Close stops delivery and releases what the broadcaster holds.
+	Close() error
+}
+
+// MaxPayload is the largest message a broadcaster accepts, in bytes, once it
+// is wrapped with its topic (and base64-encoded, when it is not UTF-8 text).
+// Postgres refuses a NOTIFY payload of 8000 bytes or more; this leaves room
+// under that. A WebSocket message larger than this is refused as it arrives,
+// since it could not be broadcast. Send an id and let the client fetch the
+// rest.
+const MaxPayload = 7500
+
+// ErrPayloadTooLarge is what Publish returns for a message over MaxPayload.
+var ErrPayloadTooLarge = errors.New("channels: payload too large to broadcast")
+
+// ErrClosed is what Publish returns once the broadcaster is closed.
+var ErrClosed = errors.New("channels: broadcaster closed")
+
+// envelope is one message between servers: the topic, and the payload as
+// text when it is UTF-8 (most are JSON), base64 otherwise.
+type envelope struct {
+	Topic string `json:"t"`
+	Text  string `json:"d,omitempty"`
+	Bytes []byte `json:"b,omitempty"`
+}
+
+// encode wraps payload for the wire and enforces MaxPayload on the result.
+func encode(topic string, payload []byte) ([]byte, error) {
+	if topic == "" {
+		return nil, errors.New("channels: empty topic")
+	}
+	e := envelope{Topic: topic}
+	if utf8.Valid(payload) {
+		e.Text = string(payload)
+	} else {
+		e.Bytes = payload
+	}
+	msg, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	if len(msg) > MaxPayload {
+		return nil, fmt.Errorf("%w: %d bytes with its topic, over the %d limit; send an id and let the client fetch the rest", ErrPayloadTooLarge, len(msg), MaxPayload)
+	}
+	return msg, nil
+}
+
+// decode is encode in reverse.
+func decode(msg []byte) (topic string, payload []byte, err error) {
+	var e envelope
+	if err := json.Unmarshal(msg, &e); err != nil {
+		return "", nil, err
+	}
+	if e.Bytes != nil {
+		return e.Topic, e.Bytes, nil
+	}
+	return e.Topic, []byte(e.Text), nil
+}
+
+// subscribers is the table of callbacks by topic both broadcasters keep.
+type subscribers struct {
+	mu     sync.RWMutex
+	next   int
+	topics map[string]map[int]func([]byte)
+}
+
+// add registers fn for topic and returns the function that removes it, safe
+// to call more than once.
+func (s *subscribers) add(topic string, fn func([]byte)) func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.topics == nil {
+		s.topics = map[string]map[int]func([]byte){}
+	}
+	if s.topics[topic] == nil {
+		s.topics[topic] = map[int]func([]byte){}
+	}
+	s.next++
+	id := s.next
+	s.topics[topic][id] = fn
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			delete(s.topics[topic], id)
+			if len(s.topics[topic]) == 0 {
+				delete(s.topics, topic)
+			}
+		})
+	}
+}
+
+// deliver calls every callback on topic with payload, outside the lock, so a
+// callback may subscribe or unsubscribe.
+func (s *subscribers) deliver(topic string, payload []byte) {
+	s.mu.RLock()
+	fns := make([]func([]byte), 0, len(s.topics[topic]))
+	for _, fn := range s.topics[topic] {
+		fns = append(fns, fn)
+	}
+	s.mu.RUnlock()
+	for _, fn := range fns {
+		fn(payload)
+	}
+}
+
+// count is how many callbacks topic has.
+func (s *subscribers) count(topic string) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.topics[topic])
+}
+
+// MemoryBroadcaster delivers within this process only, at once, to the
+// subscribers of the topic. It is for tests, and for an app that will only
+// ever run one server. It refuses what PostgresBroadcaster refuses, over
+// MaxPayload, so a test catches a message production would not send.
+type MemoryBroadcaster struct {
+	subs subscribers
+
+	mu     sync.Mutex
+	closed bool
+}
+
+// NewMemoryBroadcaster returns an empty MemoryBroadcaster.
+func NewMemoryBroadcaster() *MemoryBroadcaster { return &MemoryBroadcaster{} }
+
+// Publish delivers payload to topic's subscribers before it returns.
+func (b *MemoryBroadcaster) Publish(_ context.Context, topic string, payload []byte) error {
+	if _, err := encode(topic, payload); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	if closed {
+		return ErrClosed
+	}
+	b.subs.deliver(topic, payload)
+	return nil
+}
+
+// Subscribe calls fn with every payload published to topic.
+func (b *MemoryBroadcaster) Subscribe(_ context.Context, topic string, fn func(payload []byte)) (func(), error) {
+	if topic == "" {
+		return nil, errors.New("channels: empty topic")
+	}
+	return b.subs.add(topic, fn), nil
+}
+
+// Subscribers is how many subscribers topic has, for a test to check that a
+// connection that went away left nothing behind.
+func (b *MemoryBroadcaster) Subscribers(topic string) int { return b.subs.count(topic) }
+
+// Close stops delivery: Publish returns ErrClosed from then on.
+func (b *MemoryBroadcaster) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	return nil
+}

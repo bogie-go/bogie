@@ -22,7 +22,9 @@ controller the three lines that registered it. For a config group, its file
 and its lines in config/config.go; the group's lines in the development
 credentials stay, harmless. A namespaced controller's
 package goes too once it holds no controller, with the three lines that
-registered the namespace. A scaffold_controller leaves the model and its store,
+registered the namespace. A channel's file, its test and its three lines go;
+app/channels itself (the hub and the broadcasters) stays after the last one,
+as app/jobs does. A scaffold_controller leaves the model and its store,
 and a root one its views, which other controllers may use; a namespaced one
 removes the views it wrote (app/views/admin_categories.go). Nothing else is
 touched; a file you added to a package by hand stays.
@@ -33,6 +35,7 @@ touched; a file you added to a package by hand stays.
   bogie d scaffold_controller admin/categories
   bogie d service publish_post
   bogie d job send_welcome
+  bogie d channel chat
   bogie d seed demo_posts
   bogie d script backfill_slugs
   bogie d authentication token
@@ -151,6 +154,9 @@ func destroyIn(root string, args []string, out io.Writer) error {
 				wires = append(wires, periodic)
 			}
 		}
+	case "channel":
+		files = []generate.File{{Path: generate.ChannelFile(name)}, {Path: generate.ChannelTestFile(name)}}
+		wires = generate.ChannelWirePrefixes(name)
 	case "script":
 		files, err = generate.Script(name)
 	case "seed":
@@ -277,6 +283,12 @@ func destroyIn(root string, args []string, out io.Writer) error {
 	}
 	if err := unwire(root, remaining, *pretend, report); err != nil {
 		return fmt.Errorf("destroy %s: %w", generator, err)
+	}
+
+	if generator == "channel" && !*pretend {
+		if left, _ := filepath.Glob(filepath.Join(root, "app", "channels", "*_channel.go")); len(left) == 0 {
+			say("%12s  app/channels (the hub, the broadcasters) stays, and still starts at boot, for the next bogie g channel\n", "note")
+		}
 	}
 
 	if runSqlc && !*pretend {

@@ -21,7 +21,7 @@ step() {
   printf '\n\033[1m== %s\033[0m\n' "$name"
   t=$(date +%s)
   case "$command" in
-    lint|signoff|scaffold|image|generators|serves|reloads|console|updates|teardown|jobs|teardown_jobs|hyphen|teardown_hyphen) "$command" ;;
+    lint|signoff|scaffold|image|generators|channels|serves|reloads|console|updates|teardown|jobs|teardown_jobs|hyphen|teardown_hyphen) "$command" ;;
     *) sh -c "$command" ;;
   esac
   if [ $? -eq 0 ]; then
@@ -71,6 +71,11 @@ generators() {
   [ -d "$CI_APP_DIR/blog" ] || { echo "no generated app"; return 1; }
   cd "$CI_APP_DIR/blog" || return 1
   b="$CI_APP_DIR/bogie"
+  # WebSockets are opt-in: a new app has no app/channels and does not
+  # require coder/websocket itself (a tool's dependency may list it as
+  # indirect, which links nothing into the binary).
+  test ! -d app/channels || { echo "bogie new wrote app/channels"; return 1; }
+  if grep -q 'github.com/coder/websocket' go.mod && ! grep 'github.com/coder/websocket' go.mod | grep -q '// indirect'; then echo "bogie new requires coder/websocket"; return 1; fi
   "$b" g scaffold post title:string body:text || return 1
   # "session" and "category" are not arbitrary: a model whose name starts
   # with s, or a scaffold whose name starts with c, once generated a
@@ -128,6 +133,20 @@ generators() {
   "$b" g job daily_digest --every "0 9 * * *" --pretend || return 1
   test ! -d app/jobs || { echo "g job --every --pretend wrote files"; return 1; }
   "$b" g job send_welcome || return 1
+  # WebSocket channels: --pretend writes nothing; the first adds app/channels
+  # (a Hub, a Broadcaster over Postgres LISTEN/NOTIFY, their tests),
+  # coder/websocket and the hub's start and close; the second adds only itself.
+  # The app's bin/ci below runs their tests against the test database,
+  # two PostgresBroadcasters among them.
+  "$b" g channel chat --pretend || return 1
+  test ! -d app/channels || { echo "g channel --pretend wrote files"; return 1; }
+  "$b" g channel chat || return 1
+  "$b" g channel live_scores > channel.log || { cat channel.log; return 1; }
+  if grep -E 'create +app/channels/(hub|broadcaster|postgres|channels)' channel.log; then echo "the second channel rewrote the shared plumbing"; return 1; fi
+  rm channel.log
+  grep 'github.com/coder/websocket v1.8.16' go.mod | grep -vq '// indirect' || { grep -n websocket go.mod; echo "go.mod does not require coder/websocket v1.8.16 directly"; return 1; }
+  grep -q 'r.GET("/ws/live_scores", gin.WrapH(s.LiveScoresChannel))' app/controllers/routes.go || { echo "live_scores is not mounted"; return 1; }
+  grep -q '_ = a.Server.Channels.Close()' app/application.go || { echo "Application.Close does not close the hub"; return 1; }
   # model:sync follows a migration written by hand: one column added (a
   # nullable datetime among them), one dropped, the Validate we edited kept.
   # A uuid column in an app whose keys are bigints needs the uuid helpers,
@@ -170,6 +189,11 @@ SQL
   # And back out again: destroy must leave an app that still passes.
   cd "$CI_APP_DIR/blog" || return 1
   "$b" d job send_welcome || return 1
+  # A channel takes its files and three lines; app/channels stays for the next.
+  "$b" d channel live_scores || return 1
+  "$b" d channel chat || return 1
+  test ! -f app/channels/chat_channel.go && test -f app/channels/hub.go || { echo "d channel should leave the hub and take the channel"; return 1; }
+  if grep -q 'ws/chat' app/controllers/routes.go; then echo "chat is still mounted"; return 1; fi
   "$b" d config american || return 1
   "$b" d config support_email || return 1
   "$b" d config retries || return 1
@@ -204,6 +228,87 @@ SQL
   "$b" doctor || return 1
   cd "$OLDPWD" || return 1
   "$CI_APP_DIR/blog/bin/ci"
+}
+
+# WebSockets across servers, for real: the app built once and served twice,
+# on two ports, as two containers behind a load balancer would run, with a
+# client on each. What one client sends must reach both, and the only path
+# between the two processes is Postgres LISTEN/NOTIFY. Then the suite's
+# postgres specs, by name. The app keeps app/channels from the generators
+# step, so this adds one channel and takes it away again.
+channels() {
+  [ -d "$CI_APP_DIR/blog" ] || { echo "no generated app"; return 1; }
+  cd "$CI_APP_DIR/blog" || return 1
+  b="$CI_APP_DIR/bogie"
+  log="$CI_APP_DIR/channels.log"
+  "$b" g channel chat >"$log" 2>&1 || { cat "$log"; cd "$OLDPWD"; return 1; }
+  if grep -q 'create  app/channels/hub.go' "$log"; then echo "app/channels was not kept by d channel"; cd "$OLDPWD"; return 1; fi
+  BLOG_ENV=test go build -o "$CI_APP_DIR/blog-ws" . || { cd "$OLDPWD"; return 1; }
+  BLOG_ENV=test SERVER_ADDR=:18082 "$CI_APP_DIR/blog-ws" serve >"$CI_APP_DIR/ws-a.log" 2>&1 &
+  pa=$!
+  BLOG_ENV=test SERVER_ADDR=:18083 "$CI_APP_DIR/blog-ws" serve >"$CI_APP_DIR/ws-b.log" 2>&1 &
+  pb=$!
+  i=0
+  until curl -fs localhost:18082/healthz >/dev/null 2>&1 && curl -fs localhost:18083/healthz >/dev/null 2>&1; do
+    i=$((i + 1))
+    if [ $i -ge 60 ]; then kill $pa $pb 2>/dev/null; cat "$CI_APP_DIR/ws-a.log" "$CI_APP_DIR/ws-b.log"; cd "$OLDPWD"; return 1; fi
+    sleep 0.5
+  done
+  cat > script/two_servers.go <<'GO'
+//go:build ignore
+
+// A client on each server, in one room: what the first sends, both get.
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var conns []*websocket.Conn
+	for _, url := range os.Args[1:] {
+		c, _, err := websocket.Dial(ctx, url, nil)
+		if err != nil {
+			fmt.Println("dial", url+":", err)
+			os.Exit(1)
+		}
+		conns = append(conns, c)
+	}
+	// Joined is a moment after the handshake: the hub subscribes the
+	// connection once it has it.
+	time.Sleep(500 * time.Millisecond)
+	if err := conns[0].Write(ctx, websocket.MessageText, []byte("across servers")); err != nil {
+		fmt.Println("write:", err)
+		os.Exit(1)
+	}
+	for i, c := range conns {
+		_, msg, err := c.Read(ctx)
+		if err != nil || string(msg) != "across servers" {
+			fmt.Printf("client %d on %s got %q, %v\n", i, os.Args[i+1], msg, err)
+			os.Exit(1)
+		}
+		_ = c.Close(websocket.StatusNormalClosure, "")
+	}
+	fmt.Println("a client on :18082 and one on :18083 both got what the first sent, over LISTEN/NOTIFY")
+}
+GO
+  go run script/two_servers.go 'ws://localhost:18082/ws/chat?room=ci' 'ws://localhost:18083/ws/chat?room=ci'
+  s=$?
+  kill $pa $pb 2>/dev/null; wait $pa $pb 2>/dev/null
+  rm -f script/two_servers.go "$CI_APP_DIR/blog-ws"
+  [ $s -eq 0 ] || { cat "$CI_APP_DIR/ws-a.log" "$CI_APP_DIR/ws-b.log"; cd "$OLDPWD"; return 1; }
+  BLOG_ENV=test go test -v -count=1 -race ./app/channels -ginkgo.label-filter=postgres -ginkgo.v -ginkgo.no-color >"$log" 2>&1 || { cat "$log"; cd "$OLDPWD"; return 1; }
+  grep -E '^PostgresBroadcaster|^Ran ' "$log"
+  grep -q 'Ran 5 of' "$log" || { cat "$log"; echo "the postgres specs did not all run"; cd "$OLDPWD"; return 1; }
+  "$b" d channel chat >/dev/null && go build ./... || { cd "$OLDPWD"; return 1; }
+  cd "$OLDPWD" || return 1
 }
 
 serves() {
@@ -624,6 +729,7 @@ step "Tests: the tool"              "go test -race -cover ./..."
 step "Generated app: its own bin/ci" "scaffold"
 step "Generated app: image builds"   "image"
 step "Generators: into that app"    "generators"
+step "Generated app: channels, two servers over LISTEN/NOTIFY" "channels"
 step "Generated app: serves"        "serves"
 step "Generated app: live reload"   "reloads"
 step "Generated app: console, runner" "console"

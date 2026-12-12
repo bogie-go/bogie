@@ -128,6 +128,14 @@ generated app's `.golangci.yml`, which bin/ci enforces.
   `bogie app:update` brings an older app up to date for both (boot.go, script/,
   the `.bogie/` ignore lines, yaegi out of go.mod; DESIGN §5a). The store API is
   untouched.
+- **WebSocket channels are opt-in, on coder/websocket and Postgres
+  LISTEN/NOTIFY.** Decided 2026-12-12 (DESIGN.md §12.15, issue #58 Stage 1):
+  `bogie new` writes nothing for them; the first `bogie g channel NAME` adds
+  `app/channels` (a Hub, a `Broadcaster` interface, `PostgresBroadcaster` on a
+  dedicated LISTEN connection, `MemoryBroadcaster` for tests), pins
+  coder/websocket v1.8.16, starts the hub above `// bogie:wire` and closes it
+  first in `Application.Close`. A channel is an `http.Handler` mounted with
+  `gin.WrapH` at `/ws/<name>`; `d channel` keeps `app/channels`. No Redis.
 - **No telemetry.** MIT, single maintainer.
 
 ## The six rules the generated app enforces

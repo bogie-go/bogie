@@ -65,6 +65,16 @@ Generators:
                                     registers a periodic job on that cron
                                     schedule, RunOnStart off. The first one on
                                     an app made without --jobs adds it first
+  channel NAME                      app/channels/<name>_channel.go, a
+                                    WebSocket endpoint at /ws/<name> (a room
+                                    per ?room=), REGISTERED: a field, a wire
+                                    line and a mount. The first one adds
+                                    app/channels itself, a Hub and a
+                                    Broadcaster over Postgres LISTEN/NOTIFY,
+                                    so a message reaches the clients of
+                                    every server, no Redis; it closes in
+                                    Application.Close. And
+                                    github.com/coder/websocket to go.mod
   seed NAME                         db/seeds/<name>.go, REGISTERED above
                                     bogie:seeds in db/seeds/seeds.go. Unlike a
                                     migration, db seed runs every seed every
@@ -119,6 +129,7 @@ names the other model: post:references is post_id.
   bogie g service publish_post
   bogie g job send_welcome
   bogie g job daily_digest --every "0 9 * * *"
+  bogie g channel chat
   bogie g seed demo_posts
   bogie g script backfill_slugs
   bogie g config smtp address:req port:int=1025 username password:secret
@@ -229,6 +240,8 @@ func generateIn(root string, args []string, out io.Writer) error {
 	runSqlc := false
 	// A config group, from `g config` or the secret an authentication shape
 	// reads: its keys get lines in the development credentials afterwards.
+	// The first channel adds app/channels, the hub's close and coder/websocket.
+	channelsFirst := false
 	var configKeys, configFresh []generate.ConfigKey
 	var configGroup string
 	configRandom, configFlat := false, false
@@ -399,6 +412,23 @@ func generateIn(root string, args []string, out io.Writer) error {
 				}
 			}()
 			wires = nil
+		}
+	case "channel":
+		if _, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(generate.ChannelHubFile))); statErr != nil {
+			channelsFirst = true
+			// Close has no marker; its first line is the anchor. Check it
+			// with the markers, before anything is written.
+			src, readErr := os.ReadFile(filepath.Join(root, "app", "application.go"))
+			if readErr != nil {
+				return readErr
+			}
+			if !strings.Contains(string(src), generate.ChannelCloseAnchor) && !strings.Contains(string(src), generate.ChannelCloseLine) {
+				return fmt.Errorf("generate channel: app/application.go has no %q for the hub's close to go in; restore it, or add %s to Close by hand", generate.ChannelCloseAnchor, generate.ChannelCloseLine)
+			}
+		}
+		files, wires, err = generate.Channel(module, name, channelsFirst)
+		if err != nil {
+			return fmt.Errorf("generate channel: %w", err)
 		}
 	case "script":
 		files, err = generate.Script(name)
@@ -574,6 +604,21 @@ func generateIn(root string, args []string, out io.Writer) error {
 			return fmt.Errorf("generate job: %w", err)
 		}
 	}
+	if generator == "channel" {
+		if channelsFirst {
+			if err := wireChannelsClose(root, *pretend, report); err != nil {
+				return fmt.Errorf("generate channel: %w", err)
+			}
+		}
+		if *pretend {
+			if channelsFirst {
+				say("%12s  go get %s\n", "would", websocketModule)
+			}
+		} else if err := ensureModule(root, out, websocketModule); err != nil {
+			return fmt.Errorf("generate channel: %w", err)
+		}
+		say("%12s  ws://localhost:8080%s?room=lobby under bogie server; what a client sends goes to Received in %s\n", "next", generate.ChannelPath(name), generate.ChannelFile(name))
+	}
 
 	// A config group's keys get lines in the development credentials file: a
 	// value if one was given, a commented placeholder otherwise, and for the
@@ -633,22 +678,93 @@ const cronModule = "github.com/robfig/cron/v3@v3.0.1"
 // ensureCron adds robfig/cron to the app when a periodic job needs it, and
 // leaves go.mod alone when the requirement is already there.
 func ensureCron(root string, out io.Writer) error {
+	return ensureModule(root, out, cronModule)
+}
+
+// websocketModule is the WebSocket library a channel imports: context
+// first, maintained, no dependencies of its own. Pinned, as cronModule is,
+// so an app gets the release its generated code was written and tested
+// against.
+const websocketModule = "github.com/coder/websocket@v1.8.16"
+
+// ensureModule runs go get for module (path@version) in the app, unless its
+// go.mod already requires the path directly. An indirect requirement (a tool
+// that uses coder/websocket puts one in every app) is not enough: go get
+// makes it direct, at the pinned version. A variable, so a test of the wiring
+// alone need not reach the module proxy.
+var ensureModule = func(root string, out io.Writer, module string) error {
+	modPath, _, _ := strings.Cut(module, "@")
+	direct, err := requiresDirectly(root, modPath)
+	if err != nil || direct {
+		return err
+	}
+	for _, args := range [][]string{{"get", module}, {"mod", "tidy"}} {
+		// go get keeps a requirement it found indirect marked so; tidy
+		// settles it now that the app imports the module.
+		if args[0] == "mod" {
+			if direct, err = requiresDirectly(root, modPath); err != nil || direct {
+				return err
+			}
+		}
+		_, _ = fmt.Fprintf(out, "%12s  go %s\n", "run", strings.Join(args, " "))
+		cmd := exec.Command("go", args...)
+		cmd.Dir = root
+		cmd.Stdout = out
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
+		}
+	}
+	return nil
+}
+
+// requiresDirectly reports whether the app's go.mod requires modPath with no
+// // indirect comment, in a require block or on a require line of its own.
+func requiresDirectly(root, modPath string) (bool, error) {
 	b, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		fields := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "require "))
+		if len(fields) >= 2 && fields[0] == modPath && !strings.Contains(line, "// indirect") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// wireChannelsClose puts the hub's close first in Application.Close, so open
+// connections are told the server is going away before the store they may
+// be using closes. Idempotent; the anchor was checked before anything was
+// written.
+func wireChannelsClose(root string, pretend bool, report func(scaffold.Action)) error {
+	path := filepath.Join(root, "app", "application.go")
+	src, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	if strings.Contains(string(b), "github.com/robfig/cron/v3") {
+	where := "app/application.go: " + generate.ChannelCloseLine
+	if strings.Contains(string(src), generate.ChannelCloseLine) {
+		report(scaffold.Action{Op: scaffold.OpIdentical, Path: where})
 		return nil
 	}
-	_, _ = fmt.Fprintf(out, "%12s  go get %s\n", "run", cronModule)
-	cmd := exec.Command("go", "get", cronModule)
-	cmd.Dir = root
-	cmd.Stdout = out
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("go get %s: %w", cronModule, err)
+	s := string(src)
+	at := strings.Index(s, generate.ChannelCloseAnchor)
+	if at < 0 {
+		return fmt.Errorf("app/application.go: no %q", generate.ChannelCloseAnchor)
 	}
-	return nil
+	at += len(generate.ChannelCloseAnchor)
+	s = s[:at] + "\n\t" + generate.ChannelCloseLine + s[at:]
+	report(scaffold.Action{Op: "insert", Path: where})
+	if pretend {
+		return nil
+	}
+	formatted, err := markers.Format([]byte(s))
+	if err != nil {
+		return fmt.Errorf("app/application.go: %w", err)
+	}
+	return os.WriteFile(path, formatted, 0o644)
 }
 
 // existingMigration finds a migration in the app with the same name as path

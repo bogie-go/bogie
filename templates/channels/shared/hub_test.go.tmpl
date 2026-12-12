@@ -1,0 +1,161 @@
+package channels_test
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"time"
+
+	"github.com/coder/websocket"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"{{.Module}}/app/channels"
+)
+
+// quiet is a logger for tests: failures print, the rest does not.
+func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// serveTopic is a handler that joins each connection to ?topic=, and
+// broadcasts what it sends, the way a generated channel does.
+func serveTopic(hub *channels.Hub) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hub.Serve(w, r, r.URL.Query().Get("topic"), hub.Broadcast)
+	})
+}
+
+// dial connects to server on topic and closes the connection after the test.
+func dial(ctx context.Context, server *httptest.Server, topic string) *websocket.Conn {
+	GinkgoHelper()
+	conn, _, err := websocket.Dial(ctx, server.URL+"?topic="+topic, nil)
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func() { _ = conn.CloseNow() })
+	return conn
+}
+
+// receive reads one message, or fails after two seconds.
+func receive(ctx context.Context, conn *websocket.Conn) string {
+	GinkgoHelper()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, msg, err := conn.Read(ctx)
+	Expect(err).NotTo(HaveOccurred())
+	return string(msg)
+}
+
+// silent reports whether conn receives nothing for a moment. The read is
+// cut short, which closes conn, so it is the last thing a test does with it.
+func silent(ctx context.Context, conn *websocket.Conn) bool {
+	ctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	_, _, err := conn.Read(ctx)
+	return err != nil
+}
+
+var _ = Describe("Hub", func() {
+	var (
+		ctx         context.Context
+		broadcaster *channels.MemoryBroadcaster
+		hub         *channels.Hub
+		server      *httptest.Server
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		broadcaster = channels.NewMemoryBroadcaster()
+		hub = channels.NewHub(broadcaster, quiet())
+		server = httptest.NewServer(serveTopic(hub))
+		DeferCleanup(server.Close)
+		DeferCleanup(hub.Close)
+	})
+
+	It("fans a message out to every connection on its topic, and only those", func() {
+		a, b := dial(ctx, server, "room-1"), dial(ctx, server, "room-1")
+		other := dial(ctx, server, "room-2")
+		Eventually(hub.Connections).Should(Equal(3))
+
+		Expect(a.Write(ctx, websocket.MessageText, []byte("hello"))).To(Succeed())
+		Expect(receive(ctx, a)).To(Equal("hello"))
+		Expect(receive(ctx, b)).To(Equal("hello"))
+		Expect(silent(ctx, other)).To(BeTrue())
+	})
+
+	It("delivers what the app broadcasts, not only what clients send", func() {
+		a := dial(ctx, server, "room-1")
+		Eventually(hub.Connections).Should(Equal(1))
+		Expect(hub.Broadcast(ctx, "room-1", []byte(`{"id":1}`))).To(Succeed())
+		Expect(receive(ctx, a)).To(Equal(`{"id":1}`))
+	})
+
+	It("forgets a connection, and its subscription, once the client goes", func() {
+		a := dial(ctx, server, "room-1")
+		Eventually(hub.Connections).Should(Equal(1))
+		Expect(broadcaster.Subscribers("room-1")).To(Equal(1))
+
+		Expect(a.Close(websocket.StatusNormalClosure, "bye")).To(Succeed())
+		Eventually(hub.Connections).Should(Equal(0))
+		Eventually(func() int { return broadcaster.Subscribers("room-1") }).Should(Equal(0))
+	})
+
+	It("closes a message too large to broadcast with StatusMessageTooBig", func() {
+		a := dial(ctx, server, "room-1")
+		Eventually(hub.Connections).Should(Equal(1))
+		_ = a.Write(ctx, websocket.MessageText, make([]byte, channels.MaxPayload+1))
+		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_, _, err := a.Read(readCtx)
+		Expect(websocket.CloseStatus(err)).To(Equal(websocket.StatusMessageTooBig))
+	})
+
+	It("tells every connection it is going away on Close, then refuses new ones", func() {
+		a := dial(ctx, server, "room-1")
+		Eventually(hub.Connections).Should(Equal(1))
+
+		closed := make(chan error, 1)
+		go func() {
+			_, _, err := a.Read(ctx)
+			closed <- err
+		}()
+		Expect(hub.Close()).To(Succeed())
+		var err error
+		Eventually(closed, 2*time.Second).Should(Receive(&err))
+		Expect(websocket.CloseStatus(err)).To(Equal(websocket.StatusGoingAway))
+		Expect(hub.Connections()).To(Equal(0))
+		Expect(hub.Close()).To(Succeed())
+
+		_, resp, err := websocket.Dial(ctx, server.URL+"?topic=room-1", nil)
+		Expect(err).To(HaveOccurred())
+		Expect(resp.StatusCode).To(Equal(http.StatusServiceUnavailable))
+	})
+
+	It("outlives the server's read and write timeouts", func() {
+		timed := httptest.NewUnstartedServer(serveTopic(hub))
+		timed.Config.ReadTimeout = 200 * time.Millisecond
+		timed.Config.WriteTimeout = 200 * time.Millisecond
+		timed.Start()
+		DeferCleanup(timed.Close)
+
+		a := dial(ctx, timed, "room-1")
+		Eventually(hub.Connections).Should(Equal(1))
+		time.Sleep(500 * time.Millisecond)
+		Expect(a.Write(ctx, websocket.MessageText, []byte("still here"))).To(Succeed())
+		Expect(receive(ctx, a)).To(Equal("still here"))
+	})
+
+	It("refuses a page from another site unless its origin is allowed", func() {
+		header := http.Header{"Origin": {"https://elsewhere.example"}}
+		_, resp, err := websocket.Dial(ctx, server.URL+"?topic=room-1", &websocket.DialOptions{HTTPHeader: header})
+		Expect(err).To(HaveOccurred())
+		Expect(resp.StatusCode).To(Equal(http.StatusForbidden))
+
+		open := channels.NewHub(broadcaster, quiet(), channels.WithOrigins("elsewhere.example"))
+		DeferCleanup(open.Close)
+		allowed := httptest.NewServer(serveTopic(open))
+		DeferCleanup(allowed.Close)
+		conn, _, err := websocket.Dial(ctx, allowed.URL+"?topic=room-1", &websocket.DialOptions{HTTPHeader: header})
+		Expect(err).NotTo(HaveOccurred())
+		_ = conn.CloseNow()
+	})
+})

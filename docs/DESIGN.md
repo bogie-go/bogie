@@ -59,6 +59,7 @@ Use whatever the Go ecosystem provides. Wire it once. Build only what is missing
 | Query layer | **sqlc** + pgx/v5 | ecosystem |
 | Migrations | **goose**, SQL files | ecosystem |
 | Background jobs | **River** (Postgres, pgx/v5), opt-in via `--jobs` — decided §12.2 | ecosystem |
+| WebSockets | **coder/websocket v1.8.16**, opt-in via `bogie g channel NAME`; a Hub and a `Broadcaster` over **Postgres LISTEN/NOTIFY** in `app/channels`, so every server's clients get every message without Redis — decided 2026-12-12, §12.15 | ecosystem (glue) + a small gap (the hub, the broadcaster) |
 | Credentials | `bogie-go/credentials` | ecosystem (ours) |
 | Deploy | **Kamal 2** | ecosystem |
 | Lint / test | golangci-lint, `go test` | ecosystem |
@@ -1390,6 +1391,76 @@ best metaphor for a scaffold, but a common word), **Ballast**, **Turnout**,
       `s` is not logged until `bogie app:update`, and still logs `q` and `db`.
       `app:update` brings `app/boot.go` and `db/adapter/store.go` in by the
       ordinary 3-way merge (tested against the v1.1.0 files).
+
+### 12.15 WebSocket channels: opt-in, coder/websocket, LISTEN/NOTIFY (2026-12-12, issue #58)
+
+Stage 1 of #58. A channel is a WebSocket endpoint in the app's own `serve`
+process, generated and wired like a controller, and nothing exists until the
+first one is asked for.
+
+- **Opt-in, not a `new` flag.** `bogie new` is unchanged: no
+  `app/channels`, no direct `coder/websocket` requirement (a tool's
+  dependency lists it as indirect in every app, which links nothing). The first
+  `bogie g channel NAME` writes the shared package, runs
+  `go get github.com/coder/websocket@v1.8.16` (then `go mod tidy`, so the
+  requirement is direct), and wires the hub; each later channel is its own two
+  files and three lines. `bogie d channel NAME` takes those back and leaves
+  `app/channels` for the next one, as `app/jobs` stays after the last job.
+  A `--channels` flag on `new` was not added: a template variable for a
+  package most apps never use, and a merge like `--jobs`'s to enable it later,
+  for what plain marker lines do.
+- **The library.** `github.com/coder/websocket` (formerly nhooyr.io/websocket):
+  context-first, maintained, no dependencies of its own, origin checks built
+  in. gorilla/websocket was the alternative; its API predates contexts.
+- **The layout.** `app/channels/`: `channels.go` (`Start`, `Topic`,
+  `Room`), `hub.go`, `broadcaster.go` (the interface, `MaxPayload`, the
+  in-memory `MemoryBroadcaster`), `postgres.go`, their tests, and one
+  `<name>_channel.go` per channel. A channel is a plain `http.Handler`;
+  `routes.go` mounts it with `gin.WrapH`, so Gin still stops at
+  `app/controllers` (rule 5). Topics are `<channel>:<room>`, the room from
+  `?room=` (default `lobby`), at `/ws/<name>`.
+- **Wiring.** Above the existing markers, no new ones: a `Channels *channels.Hub`
+  field and one per channel on the root `Server`, the hub's start (a
+  statement and its error check, inserted as one multi-line wire whose first
+  line makes it idempotent) and each channel's construction above
+  `bogie:wire`, a `r.GET` above `bogie:routes`. `Application.Close` has
+  no marker; `_ = a.Server.Channels.Close()` goes below its first line,
+  which is checked with the markers before anything is written, so a missing
+  anchor is a named error with no partial write. Marker inserts now compare
+  word by word, since gofmt pads a field once a longer one joins it.
+- **Across servers, without Redis.** `PostgresBroadcaster` LISTENs on one
+  dedicated `pgx.Conn` per process (application_name `bogie-channels`),
+  opened from the database URL, never a slot of the store's pool, and
+  publishes with `pg_notify` on a two-connection pool of its own. Every topic
+  shares one Postgres channel, `bogie_channels`; the topic travels in a JSON
+  envelope with the payload (text as is, anything not UTF-8 base64). A dropped
+  LISTEN connection is reopened with backoff (100 ms doubling to 5 s) and
+  LISTENs again; NOTIFY is not stored, so what is published mid-reconnect is
+  lost to that server, which the generated comments say. Postgres refuses a
+  NOTIFY payload of 8000 bytes; `MaxPayload` is 7,500 bytes of envelope, and
+  `Publish` returns `ErrPayloadTooLarge` above it without a round trip. The hub
+  sets the WebSocket read limit to the same number. Swapping to Redis or NATS
+  is one file with the three-method interface and one line in `Start`.
+- **The hub.** Subscribes each connection before it counts it, writes from one
+  goroutine per connection with a 10 s write timeout, and disconnects a client
+  more than 32 messages behind (StatusPolicyViolation, "too slow") rather than
+  holding up the others. It lifts the server's read and write deadlines before
+  the upgrade (`http.ResponseController`), which would otherwise cut a
+  connection after 30 s. `Close` sends StatusGoingAway to every connection,
+  waits up to 10 s, then closes the broadcaster; Serve answers 503 from then
+  on. Same-origin by default, `WithOrigins` for others, any origin in
+  development only (`AllowAnyOrigin(cfg.Env == config.EnvDevelopment)`).
+- **Tested** in the generated app's own suite (Ginkgo, `app/channels`): the
+  hub's fan-out, cleanup, size limit, close, origins and deadlines over a
+  `MemoryBroadcaster`; and, labelled `postgres`, two
+  `PostgresBroadcaster`s with a hub and an HTTP server each on the test
+  database, a client on each, plus a reconnect after
+  `pg_terminate_backend`. bin/ci runs those, and also builds the app once,
+  serves it twice on two ports, and has a client on each prove a message
+  crosses between the two processes.
+- **Stage 2, not here:** an Action Cable / Turbo Streams adapter at `/cable`
+  (welcome, ping, subscribe and message frames, `signed_stream_name`
+  verification, Rails' `action_cable` NOTIFY channel), as its own PR.
 
 ---
 
