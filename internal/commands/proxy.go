@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/bogie-go/bogie/internal/scaffold"
 )
 
 // Marker is the file that says "this directory is a generated app". Written
@@ -252,7 +254,7 @@ func reloadSteps(root, command string, args []string) ([][]string, string) {
 	// The app resolves <PREFIX>_ENV itself and defaults to development; the
 	// tool reads the same variable so the two can never disagree about which
 	// environment this is.
-	if env := os.Getenv(strings.ToUpper(settings.Name) + "_ENV"); env != "" && env != "development" {
+	if env := os.Getenv(scaffold.EnvPrefix(settings.Name) + "_ENV"); env != "" && env != "development" {
 		return nil, ""
 	}
 	if _, err := os.Stat(filepath.Join(root, airConfig)); err != nil {

@@ -21,7 +21,7 @@ step() {
   printf '\n\033[1m== %s\033[0m\n' "$name"
   t=$(date +%s)
   case "$command" in
-    lint|signoff|scaffold|image|generators|serves|reloads|console|updates|teardown|jobs|teardown_jobs) "$command" ;;
+    lint|signoff|scaffold|image|generators|serves|reloads|console|updates|teardown|jobs|teardown_jobs|hyphen|teardown_hyphen) "$command" ;;
     *) sh -c "$command" ;;
   esac
   if [ $? -eq 0 ]; then
@@ -341,6 +341,59 @@ teardown_jobs() {
   (cd "$CI_JOBS_DIR/blog" && docker compose down -v --remove-orphans)
 }
 
+# A third app, named with hyphens, as in rails new my-app. The name stays as
+# typed for the directory, module, binary, image and service; the environment
+# variables and the Postgres databases take it with underscores. So this is
+# the one that proves it: the image's user can be made (adduser takes the hyphen),
+# the generators write into it, its own bin/ci runs against
+# bogie_console_demo_test, and in development it boots against
+# bogie_console_demo_development, which docker compose made from the name.
+CI_HYPHEN_DIR=$(mktemp -d)
+hyphen() {
+  b="$CI_APP_DIR/bogie"
+  (cd "$CI_HYPHEN_DIR" && "$b" new bogie-console-demo) || return 1
+  cd "$CI_HYPHEN_DIR/bogie-console-demo" || return 1
+  grep -q 'BOGIE_CONSOLE_DEMO_ENV' config/config.go && grep -q 'bogie_console_demo_development' docker-compose.yml || { echo "the env prefix or the database name was not underscored"; return 1; }
+  if grep -rE 'BOGIE-CONSOLE-DEMO|bogie-console-demo_(development|test|staging|production)' . >/dev/null 2>&1; then echo "a hyphen reached an environment variable or a database name"; return 1; fi
+  # The image is not built again (a second module download, for a name that
+  # only differs in two lines of the Dockerfile, which the blog image above
+  # already covers). What a hyphen can break there is the user the image drops
+  # to, so make it the way the Dockerfile does, in the base it does it in.
+  base=$(sed -n 's/^FROM \([^ ]*\)\( .*\)\{0,1\}$/\1/p' Dockerfile | tail -1)
+  grep -q 'adduser -D -u 10001 bogie-console-demo' Dockerfile || { echo "the Dockerfile does not add the hyphenated user"; return 1; }
+  docker run --rm "$base" sh -c 'adduser -D -u 10001 bogie-console-demo && test "$(id -u bogie-console-demo)" = 10001' || { echo "adduser refuses bogie-console-demo in $base"; return 1; }
+  "$b" g scaffold post title:string body:text || return 1
+  "$b" g authentication secret || return 1
+  grep -q 'X-Bogie-Console-Demo-Secret' app/middlewares/require_secret.go || { echo "the secret's header is wrong for a hyphenated name"; return 1; }
+  "$b" doctor || return 1
+  cd "$OLDPWD" || return 1
+  "$CI_HYPHEN_DIR/bogie-console-demo/bin/ci" || return 1
+  # Development: the URL the credentials hold, the database compose created.
+  cd "$CI_HYPHEN_DIR/bogie-console-demo" || return 1
+  env -u BOGIE_CONSOLE_DEMO_ENV go run . db prepare >"$CI_HYPHEN_DIR/prepare.log" 2>&1 || { cat "$CI_HYPHEN_DIR/prepare.log"; return 1; }
+  "$b" db:status 2>&1 | grep -q 'bogie_console_demo_development' || { "$b" db:status; echo "db:status does not name bogie_console_demo_development"; return 1; }
+  SERVER_ADDR=:18082 go run . serve >"$CI_HYPHEN_DIR/serve.log" 2>&1 &
+  pid=$!
+  i=0
+  until curl -fs localhost:18082/healthz >/dev/null 2>&1; do
+    i=$((i + 1))
+    if [ $i -ge 60 ]; then kill $pid 2>/dev/null; cat "$CI_HYPHEN_DIR/serve.log"; return 1; fi
+    sleep 0.5
+  done
+  body=$(curl -fs localhost:18082/healthz)
+  kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  pkill -f "go-build.*/bogie-console-demo serve" 2>/dev/null
+  [ "$body" = ok ] || { echo "GET /healthz = $body"; return 1; }
+  echo '1 + 2' | "$b" console 2>/dev/null | grep -q '=> 3' || { echo "the console does not start in a hyphenated app"; return 1; }
+  cd "$OLDPWD" || return 1
+  echo "bogie-console-demo: adduser takes the name, own bin/ci green, serves in development, console starts"
+}
+
+teardown_hyphen() {
+  [ -f "$CI_HYPHEN_DIR/bogie-console-demo/docker-compose.yml" ] || { echo "nothing to tear down"; return 0; }
+  (cd "$CI_HYPHEN_DIR/bogie-console-demo" && docker compose down -v --remove-orphans)
+}
+
 # pty_console BOGIE ENV...: one console session at a pseudo-terminal, as a
 # person at a keyboard would have it (answering the terminal's cursor-position
 # query, which a real terminal does): type "hello", recall it with Up, wrap it
@@ -548,7 +601,7 @@ teardown() {
 
 # A green run leaves nothing in /tmp; a failed one keeps the app for a look.
 cleanup() {
-  if [ "$failed" -eq 0 ]; then rm -rf "$CI_APP_DIR" "$CI_JOBS_DIR"; fi
+  if [ "$failed" -eq 0 ]; then rm -rf "$CI_APP_DIR" "$CI_JOBS_DIR" "$CI_HYPHEN_DIR"; fi
 }
 
 signoff() {
@@ -578,6 +631,8 @@ step "Old apps: app:update, then console, runner" "updates"
 step "Generated app: tear down"     "teardown"
 step "With --jobs: scaffold, g job, d job, its own bin/ci" "jobs"
 step "With --jobs: tear down"       "teardown_jobs"
+step "Hyphenated app name: bogie new bogie-console-demo, its own bin/ci, boots" "hyphen"
+step "Hyphenated app name: tear down" "teardown_hyphen"
 
 printf '\n'
 cd "$ROOT" || exit 1

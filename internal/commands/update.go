@@ -151,7 +151,8 @@ func Update(args []string, out io.Writer) error {
 	vars := scaffold.Vars{
 		Name:          settings.Name,
 		Module:        settings.Module,
-		EnvPrefix:     strings.ToUpper(settings.Name),
+		EnvPrefix:     scaffold.EnvPrefix(settings.Name),
+		DBName:        scaffold.DBName(settings.Name),
 		LayoutVersion: current,
 		Jobs:          settings.Jobs,
 		IDScheme:      string(settings.IDScheme),
@@ -622,7 +623,8 @@ func enableJobs(root string, out io.Writer) error {
 		vars := scaffold.Vars{
 			Name:          settings.Name,
 			Module:        settings.Module,
-			EnvPrefix:     strings.ToUpper(settings.Name),
+			EnvPrefix:     scaffold.EnvPrefix(settings.Name),
+			DBName:        scaffold.DBName(settings.Name),
 			LayoutVersion: current,
 			Jobs:          jobs,
 			IDScheme:      string(settings.IDScheme),
