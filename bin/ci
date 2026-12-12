@@ -21,7 +21,7 @@ step() {
   printf '\n\033[1m== %s\033[0m\n' "$name"
   t=$(date +%s)
   case "$command" in
-    lint|signoff|scaffold|image|generators|channels|serves|reloads|console|updates|teardown|jobs|teardown_jobs|hyphen|teardown_hyphen) "$command" ;;
+    lint|signoff|scaffold|image|generators|channels|serves|reloads|console|updates|teardown|jobs|bindev|teardown_jobs|hyphen|teardown_hyphen) "$command" ;;
     *) sh -c "$command" ;;
   esac
   if [ $? -eq 0 ]; then
@@ -441,6 +441,102 @@ jobs() {
   "$CI_JOBS_DIR/blog/bin/ci"
 }
 
+# bin/dev, the way a developer stops it. It is Procfile.dev run by goreman: the
+# web server and the worker, each under its own Air, so it has the same
+# failure Ctrl-C had in the hivemind attempt (DESIGN.md §12.13): a stop that
+# reaches goreman but not Air leaves an orphaned binary holding the port.
+# So it is started and stopped several times, the way a terminal's Ctrl-C does
+# it (SIGINT to the whole foreground group, which setsid makes this group), and
+# once with the SIGTERM an IDE's stop button or a process manager sends to
+# bin/dev alone. Each time both processes must have come up, bin/dev must have
+# exited, and nothing of the app's may be left running or holding the port.
+# Matched by working directory, as stop_group does, so a developer's own
+# bin/dev elsewhere is never touched.
+bindev() {
+  [ -d "$CI_JOBS_DIR/blog" ] || { echo "no --jobs app"; return 1; }
+  cd "$CI_JOBS_DIR/blog" || return 1
+  app=$(pwd -P)
+  grep -q '^web: bogie server$' Procfile.dev && grep -q '^worker: bogie worker$' Procfile.dev || { echo "Procfile.dev does not run web and worker"; cd "$OLDPWD"; return 1; }
+  test -x bin/dev || { echo "bin/dev is not executable"; cd "$OLDPWD"; return 1; }
+  go tool goreman version >/dev/null 2>&1 || { echo "go tool goreman does not resolve from the app's go.mod"; cd "$OLDPWD"; return 1; }
+  # goreman must not open its control port, which listens on every interface.
+  grep -q -- '-rpc-server=false' bin/dev || { echo "bin/dev leaves goreman's RPC port open"; cd "$OLDPWD"; return 1; }
+
+  # What of this app is still running: its Air instances and what they built
+  # (./tmp/blog, ./tmp/blog-worker), matched by working directory.
+  bindev_left() {
+    for p in $(pgrep -f "tmp/blog|air -c .air.toml|goreman" 2>/dev/null); do
+      [ "$(readlink -f "/proc/$p/cwd" 2>/dev/null)" = "$app" ] && ps -o pid=,args= -p "$p"
+    done
+  }
+  # Whatever a failed run left is stopped, so the next run's port is free.
+  bindev_kill() {
+    for p in $(pgrep -f "tmp/blog|air -c .air.toml|goreman" 2>/dev/null); do
+      [ "$(readlink -f "/proc/$p/cwd" 2>/dev/null)" = "$app" ] && kill -KILL "$p" 2>/dev/null
+    done
+    return 0
+  }
+  bindev_cycle() { # $1 = int-group | term
+    SERVER_ADDR=:18084 PATH="$CI_APP_DIR:$PATH" setsid bin/dev >"$CI_APP_DIR/bindev.log" 2>&1 &
+    pid=$!
+    i=0
+    until curl -fs localhost:18084/healthz >/dev/null 2>&1 && [ -n "$(pgrep -f 'tmp/blog-worker worker' 2>/dev/null | while read -r p; do [ "$(readlink -f "/proc/$p/cwd" 2>/dev/null)" = "$app" ] && echo "$p"; done)" ]; do
+      i=$((i + 1))
+      if [ $i -ge 240 ]; then echo "bin/dev did not bring up web and worker"; cat "$CI_APP_DIR/bindev.log"; kill -INT -"$pid" 2>/dev/null; sleep 2; bindev_kill; return 1; fi
+      sleep 0.5
+    done
+    case "$1" in
+      int-group) kill -INT -"$pid" ;;
+      term) kill -TERM "$pid" ;;
+    esac
+    i=0
+    while kill -0 "$pid" 2>/dev/null; do
+      i=$((i + 1))
+      if [ $i -ge 120 ]; then echo "bin/dev did not exit within 60s of $1"; cat "$CI_APP_DIR/bindev.log"; kill -KILL -"$pid" 2>/dev/null; break; fi
+      sleep 0.5
+    done
+    wait "$pid" 2>/dev/null
+    sleep 1
+    left=$(bindev_left)
+    if [ -n "$left" ] || curl -fs localhost:18084/healthz >/dev/null 2>&1; then
+      echo "after $1, processes were left behind:"
+      echo "$left"
+      cat "$CI_APP_DIR/bindev.log"
+      bindev_kill
+      return 1
+    fi
+  }
+
+  n=0
+  for how in int-group int-group int-group int-group term; do
+    n=$((n + 1))
+    bindev_cycle "$how" || { cd "$OLDPWD"; return 1; }
+    grep -q 'web .*|' "$CI_APP_DIR/bindev.log" && grep -q 'worker .*|' "$CI_APP_DIR/bindev.log" || { echo "bin/dev's output is not prefixed by process"; cat "$CI_APP_DIR/bindev.log"; cd "$OLDPWD"; return 1; }
+  done
+  # bogie dev is the same thing, one more time, as a proxy.
+  SERVER_ADDR=:18084 PATH="$CI_APP_DIR:$PATH" setsid "$CI_APP_DIR/bogie" dev >"$CI_APP_DIR/bindev.log" 2>&1 &
+  pid=$!
+  i=0
+  until curl -fs localhost:18084/healthz >/dev/null 2>&1; do
+    i=$((i + 1))
+    if [ $i -ge 240 ]; then echo "bogie dev did not come up"; cat "$CI_APP_DIR/bindev.log"; kill -INT -"$pid" 2>/dev/null; sleep 2; bindev_kill; cd "$OLDPWD"; return 1; fi
+    sleep 0.5
+  done
+  kill -INT -"$pid"
+  i=0
+  while kill -0 "$pid" 2>/dev/null; do
+    i=$((i + 1))
+    if [ $i -ge 120 ]; then echo "bogie dev did not exit"; kill -KILL -"$pid" 2>/dev/null; break; fi
+    sleep 0.5
+  done
+  wait "$pid" 2>/dev/null
+  sleep 1
+  left=$(bindev_left)
+  if [ -n "$left" ] || curl -fs localhost:18084/healthz >/dev/null 2>&1; then echo "after bogie dev, processes were left behind:"; echo "$left"; bindev_kill; cd "$OLDPWD"; return 1; fi
+  cd "$OLDPWD" || return 1
+  echo "bin/dev: web and worker up, stopped cleanly $n times (4 SIGINT to the group, 1 SIGTERM), nothing left; bogie dev too"
+}
+
 teardown_jobs() {
   [ -f "$CI_JOBS_DIR/blog/docker-compose.yml" ] || { echo "nothing to tear down"; return 0; }
   (cd "$CI_JOBS_DIR/blog" && docker compose down -v --remove-orphans)
@@ -736,6 +832,7 @@ step "Generated app: console, runner" "console"
 step "Old apps: app:update, then console, runner" "updates"
 step "Generated app: tear down"     "teardown"
 step "With --jobs: scaffold, g job, d job, its own bin/ci" "jobs"
+step "With --jobs: bin/dev starts web and worker, stops clean" "bindev"
 step "With --jobs: tear down"       "teardown_jobs"
 step "Hyphenated app name: bogie new bogie-console-demo, its own bin/ci, boots" "hyphen"
 step "Hyphenated app name: tear down" "teardown_hyphen"

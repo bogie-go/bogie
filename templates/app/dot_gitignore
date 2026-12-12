@@ -1,7 +1,8 @@
-# Build output. bin/ci is a script and stays; tmp/ is where live reload
-# builds and logs while you work (bogie server).
+# Build output. bin/ci and bin/dev are scripts and stay; tmp/ is where live
+# reload builds and logs while you work (bogie server).
 /bin/*
 !/bin/ci
+!/bin/dev
 /tmp/
 
 # What `bogie console` and `bogie runner` generate while they work: a host

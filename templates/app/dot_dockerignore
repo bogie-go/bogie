@@ -12,6 +12,7 @@ config/credentials/*.key
 
 bin/
 tmp/
+Procfile.dev
 # The console and runner are development tools; the image never carries them
 # or the scripts in script/.
 .bogie/

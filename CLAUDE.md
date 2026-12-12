@@ -107,12 +107,15 @@ generated app's `.golangci.yml`, which bin/ci enforces.
   run the app under Air (pinned as a `tool` dep, settings in the app's
   `.air.toml`); `make server` and `make worker` never reload, and nothing
   reloads outside development. Deleting `.air.toml` turns it off — §12.12.
-- **There is no `bin/dev`.** It was built with hivemind on a `Procfile.dev`
-  and withdrawn before release: Ctrl-C orphans a process about one time in
-  eight, because hivemind isolates each child's process group so the app
-  relies on Air forwarding the signal, and Air sometimes hangs. The
-  measurements and the dead end (`exec` makes it worse) are in §12.13 — read
-  it before trying again. Running the server and the worker is two terminals.
+- **`bin/dev` is goreman on a `Procfile.dev`.** `bogie dev` and `bin/dev` run
+  `go tool goreman` (pinned as a `tool` dep like Air, never imported) over the
+  app's `Procfile.dev`: `web: bogie server`, and `worker: bogie worker` with
+  `--jobs`. hivemind was tried first and withdrawn because Ctrl-C orphaned a
+  process; §12.13 has those measurements and why goreman is different. `bin/ci`
+  stops `bin/dev` five times and `bogie dev` once and fails if any Air, binary
+  or port survives, so keep that step when touching `runStoppable`, `.air.toml`
+  or the Procfile. `-rpc-server=false` stays: goreman's control port listens on
+  every interface.
 - **A console on yaegi, a runner on `go run`.** Decided 2026-12-10 (DESIGN.md
   §12.14, issue #48): `bogie console`/`c` interprets with yaegi v0.16.3 behind
   an `Evaluator` interface; `bogie runner FILE` compiles the same names as real
@@ -160,9 +163,8 @@ tests that assert a named error and no partial write.
 
 Whether migrate-at-boot stays the default (§12.11). Views, jobs, credentials,
 live reload (§12.12) and the models package name (`app/models/`, fixed; it was `app/domain/` until 2026-10-27) are
-decided. Still open: `bin/dev` (§12.13, tried and withdrawn), plus
-`bin/setup` and an actionable hint when Postgres is unreachable, which are
-the rest of issue #11.
+decided, and so is `bin/dev` (§12.13, goreman). Still open: `bin/setup` and an
+actionable hint when Postgres is unreachable, which are the rest of issue #11.
 
 ## Milestones
 

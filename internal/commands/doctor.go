@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bogie-go/bogie/internal/markers"
@@ -113,9 +114,13 @@ func Doctor(args []string, out io.Writer) error {
 	if exists(airConfig) == nil {
 		tools = append(tools, airModule)
 	}
+	// And bin/dev's, where its Procfile is.
+	if exists(procfile) == nil {
+		tools = append(tools, goremanModule)
+	}
 	for _, tool := range tools {
 		var err error
-		if !strings.Contains(string(gomod), tool) {
+		if !slices.Contains(toolDirectives(gomod), tool) {
 			err = fmt.Errorf("not under the tool directive in go.mod")
 		}
 		check("tool "+tool[strings.LastIndex(tool, "/")+1:], err)

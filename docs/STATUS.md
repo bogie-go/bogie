@@ -35,6 +35,10 @@ Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
                                                  an empty service: it
                                                  builds, migrates, reads its credentials,
                                                  serves /healthz and passes its own bin/ci
+    bogie dev | bin/dev                          server and worker (--jobs) together from
+                                                 Procfile.dev, with goreman (go tool, pinned
+                                                 in the app's go.mod, development only);
+                                                 Ctrl-C stops them all; bogie dev web starts one
     bogie s | server, t | test, lint, ci, worker
                                                  server and worker rebuild and restart
                                                  on save in development (Air, .air.toml);
@@ -321,11 +325,12 @@ pushing; on a clean tree a green run signs off the commit.
   (nothing listening, credentials refused, database not created) and what to
   run, keeping the original error. `app/services/database.Hint`, applied in
   `NewApplication` and in the `db`/`migrate` subcommands.
-- **`bin/dev`**: built with hivemind on a `Procfile.dev`, then withdrawn
-  before release because Ctrl-C orphans a process roughly one time in eight
-  and it then holds the port. DESIGN.md §12.13 has the failure rates, why
-  `bogie server` is unaffected, the `exec` dead end, and the one idea worth
-  trying next. Worth another pass with `bin/setup`.
+- **`bin/dev`**: built with hivemind on a `Procfile.dev` and withdrawn
+  (2026-10-06) because Ctrl-C orphaned a process about one time in eight; built
+  again 2026-12-12 (issue #63) on goreman, a `go tool` like Air, with `bogie dev`
+  as its proxy. DESIGN.md §12.13 has both, and what `bin/ci` now checks: it stops
+  `bin/dev` five times and `bogie dev` once and looks for anything left. If
+  that step ever fails once in a while, it is the old problem back.
 - `bin/ci` on macOS: the live-reload step uses GNU `sed -i` and `setsid`.
   BSD sed and a missing `setsid` fail that step, so put GNU sed and a
   `setsid` on PATH before running it on a Mac.
