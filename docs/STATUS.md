@@ -24,9 +24,13 @@ state.
 
 Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
 `@main` for main, `go install .` from a clone. First release: v0.1.0,
-2026-10-03; latest: v1.1.1, 2026-12-11.
+2026-10-03; latest: v1.1.2, 2026-12-12.
 
     bogie new NAME [--module=PATH] [--id=bigint|uuid] [--jobs]
+                                                 NAME: lowercase letters, digits,
+                                                 _ and -, starting with a letter
+                                                 (hyphens become _ in env vars and
+                                                 database names)
                                                  an empty service: it
                                                  builds, migrates, reads its credentials,
                                                  serves /healthz and passes its own bin/ci
@@ -147,6 +151,18 @@ v0.7.0, which `app:update` does not move onto `MintFor`, `Claims.Role` or
 `middlewares.Role`. Every 1.x release keeps that promise; a change that
 breaks it waits for 2.0. The bogie-go.com version-bump PR merges after the
 tag exists.
+
+## v1.1.2
+
+Tagged 2026-12-12; the notes are `docs/release-notes/v1.1.2.md`. One change
+since v1.1.1: `bogie new` accepts hyphens in an app's name (`bogie new
+my-app`, as `rails new my-app` does). The name stays as typed for the
+directory, module, binary, image and service; the environment variable prefix
+(`MY_APP_ENV`) and the Postgres database names (`my_app_development`) take it
+with underscores (`scaffold.EnvPrefix`, `scaffold.DBName`, `Vars.DBName`). A
+name without a hyphen generates byte for byte what v1.1.1 did, so no existing
+app and nothing in the Bogie Book changes. `bin/ci` gains a hyphenated-app
+step. The 1.x compatibility promise holds.
 
 ## v1.1.1
 

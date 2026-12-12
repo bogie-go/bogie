@@ -19,7 +19,7 @@ logs: ## tail the containers
 	docker compose logs -f
 
 psql: ## open a shell on the development database
-	docker exec -it {{.Name}}-db psql -U postgres -d {{.Name}}_development
+	docker exec -it {{.Name}}-db psql -U postgres -d {{.DBName}}_development
 
 credentials: ## edit the encrypted settings (development); ENV=production for its own file and key
 	go tool credentials edit $(if $(ENV),-e $(ENV),)

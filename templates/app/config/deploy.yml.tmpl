@@ -77,7 +77,7 @@ builder:
 #       secret: [POSTGRES_PASSWORD]
 #     directories: [data:/var/lib/postgresql]
 #
-# and the URL becomes postgres://postgres:…@{{.Name}}-db:5432/{{.Name}}_staging,
+# and the URL becomes postgres://postgres:…@{{.Name}}-db:5432/{{.DBName}}_staging,
 # resolved by container name on Kamal's docker network. The schema is applied
 # by the container itself at boot, from the migrations in the binary, so the
 # database only has to exist.
