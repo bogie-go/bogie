@@ -1,7 +1,7 @@
 # Status
 
 Where Bogie stands, for whoever picks it up next, on whatever machine. Updated
-2026-12-12, after v1.2.0 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
+2026-12-13, after v1.2.1 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
 state.
 
 ## Milestones
@@ -19,7 +19,7 @@ state.
 | Authorization, status and schedules: `g policy`, `g scaffold --policy`, the token `role` claim and `MintFor`, `db:status`, `g job --every` | **done**, v0.7.0 (2026-11-13) |
 | v1.0.0: the first stable release and the 1.x compatibility promise | **v1.0.0 tagged 2026-11-14**: #41, #42 and #43 merged 2026-11-13; release notes in `docs/release-notes/v1.0.0.md` |
 | WebSocket channels: `bogie g channel` / `d channel`, a Hub and a Postgres LISTEN/NOTIFY `Broadcaster` (#58 Stage 1) | **done** 2026-12-12 (#62), **v1.2.0 tagged 2026-12-12**, notes in `docs/release-notes/v1.2.0.md`; DESIGN §12.15. Stage 2 (Action Cable / Turbo Streams at `/cable`) is next |
-| Recurring jobs in Rails 8-style `config/recurring.yml`, environment-keyed (issue #65) | **built** 2026-12-13 for v1.2.1, PR open, not merged or tagged; DESIGN §6b |
+| Recurring jobs in Rails 8-style `config/recurring.yml`, environment-keyed (issue #65) | **done** 2026-12-13 (#66), **v1.2.1 tagged 2026-12-13**, notes in `docs/release-notes/v1.2.1.md`; DESIGN §6b |
 | `bin/dev`, `Procfile.dev` and `bogie dev` on goreman (issue #63) | **done** 2026-12-12 (#64), **v1.2.0 tagged 2026-12-12**; DESIGN §12.13 |
 | `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, PR #49; **v1.1.0 tagged 2026-12-11**, notes in `docs/release-notes/v1.1.0.md`; SQL query logging in the console is v1.1.1 (2026-12-11, #55, notes in `docs/release-notes/v1.1.1.md`); DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
 
@@ -27,7 +27,7 @@ state.
 
 Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
 `@main` for main, `go install .` from a clone. First release: v0.1.0,
-2026-10-03; latest: v1.2.0, 2026-12-12.
+2026-10-03; latest: v1.2.1, 2026-12-13.
 
     bogie new NAME [--module=PATH] [--id=bigint|uuid] [--jobs]
                                                  NAME: lowercase letters, digits,
@@ -166,6 +166,22 @@ v0.7.0, which `app:update` does not move onto `MintFor`, `Claims.Role` or
 `middlewares.Role`. Every 1.x release keeps that promise; a change that
 breaks it waits for 2.0. The bogie-go.com version-bump PR merges after the
 tag exists.
+
+## v1.2.1
+
+Tagged 2026-12-13; the notes are `docs/release-notes/v1.2.1.md`. One change
+since v1.2.0, for apps with jobs (#66, issue #65): recurring job schedules
+move out of Go and into `config/recurring.yml`, keyed by `development`,
+`test` and `production` as Rails 8's Solid Queue file is, so a `production:`
+job never fires in development. `jobs.LoadRecurring` checks every section at
+boot and refuses to start on a bad entry, and `app/jobs/jobs_test.go` checks
+the app's own file in all three environments. `bogie g job NAME --every "..."`
+and the new `--interval 15m` write a plain job plus an entry under
+`production:`; `bogie d job` removes the entries. A schedule an older Bogie
+wrote in Go keeps working, and `jobs.Workers` keeps its three return values.
+`app:update` brings the file and its loader into older apps with jobs. The
+Bogie Book still works as written; `book.html` stays `v1.2.x`. The 1.x
+compatibility promise holds.
 
 ## v1.2.0
 
