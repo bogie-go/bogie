@@ -19,6 +19,7 @@ state.
 | Authorization, status and schedules: `g policy`, `g scaffold --policy`, the token `role` claim and `MintFor`, `db:status`, `g job --every` | **done**, v0.7.0 (2026-11-13) |
 | v1.0.0: the first stable release and the 1.x compatibility promise | **v1.0.0 tagged 2026-11-14**: #41, #42 and #43 merged 2026-11-13; release notes in `docs/release-notes/v1.0.0.md` |
 | WebSocket channels: `bogie g channel` / `d channel`, a Hub and a Postgres LISTEN/NOTIFY `Broadcaster` (#58 Stage 1) | **done** 2026-12-12 (#62), **v1.2.0 tagged 2026-12-12**, notes in `docs/release-notes/v1.2.0.md`; DESIGN §12.15. Stage 2 (Action Cable / Turbo Streams at `/cable`) is next |
+| Recurring jobs in Rails 8-style `config/recurring.yml`, environment-keyed (issue #65) | **built** 2026-12-13 for v1.2.1, PR open, not merged or tagged; DESIGN §6b |
 | `bin/dev`, `Procfile.dev` and `bogie dev` on goreman (issue #63) | **done** 2026-12-12 (#64), **v1.2.0 tagged 2026-12-12**; DESIGN §12.13 |
 | `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, PR #49; **v1.1.0 tagged 2026-12-11**, notes in `docs/release-notes/v1.1.0.md`; SQL query logging in the console is v1.1.1 (2026-12-11, #55, notes in `docs/release-notes/v1.1.1.md`); DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
 
@@ -87,10 +88,11 @@ Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
                                                       --jobs had been passed
                                                       to new), merged in the
                                                       same way as app:update
-    bogie g job daily_digest --every "0 9 * * *"      the same, and a River
-                                                      periodic job on that cron
-                                                      schedule (RunOnStart off);
-                                                      bogie d job removes it
+    bogie g job daily_digest --every "0 9 * * *"      the same, scheduled under
+    bogie g job cleanup_sessions --interval 15m       production: in
+                                                      config/recurring.yml
+                                                      (RunOnStart off); bogie d
+                                                      job removes the entry
     bogie g policy post                           app/policies/post_policy.go: CanIndex,
                                                       CanShow, CanCreate, CanUpdate, CanDestroy
                                                       over an actor and *models.Post, a table

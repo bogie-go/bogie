@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -60,11 +61,13 @@ Generators:
                                     app/controllers/admin_controllers/, made
                                     on first use and registered the same way
   service NAME                      app/services/<name>/, ctx first, no HTTP
-  job NAME [--every CRON]          app/jobs/<name>.go, a River job, REGISTERED
-                                    above bogie:jobs. --every "0 9 * * *" also
-                                    registers a periodic job on that cron
-                                    schedule, RunOnStart off. The first one on
-                                    an app made without --jobs adds it first
+  job NAME [--every CRON | --interval DURATION]
+                                    app/jobs/<name>.go, a River job, REGISTERED
+                                    above bogie:jobs. --every "0 9 * * *" or
+                                    --interval 15m also schedules it under
+                                    production: in config/recurring.yml,
+                                    RunOnStart off. The first one on an app
+                                    made without --jobs adds it first
   channel NAME                      app/channels/<name>_channel.go, a
                                     WebSocket endpoint at /ws/<name> (a room
                                     per ?room=), REGISTERED: a field, a wire
@@ -129,6 +132,7 @@ names the other model: post:references is post_id.
   bogie g service publish_post
   bogie g job send_welcome
   bogie g job daily_digest --every "0 9 * * *"
+  bogie g job cleanup_sessions --interval 15m
   bogie g channel chat
   bogie g seed demo_posts
   bogie g script backfill_slugs
@@ -168,7 +172,8 @@ func generateIn(root string, args []string, out io.Writer) error {
 	pretend := fs.Bool("pretend", false, "report what would be written and write nothing")
 	skipSqlc := fs.Bool("skip-sqlc", false, "do not run sqlc afterwards")
 	onlySpec := fs.String("only", "", "write only these actions (index,show,create,update,destroy)")
-	every := fs.String("every", "", "cron schedule that also registers a job as a River periodic job")
+	every := fs.String("every", "", "cron schedule that also schedules a job in config/recurring.yml")
+	interval := fs.String("interval", "", "duration that also schedules a job in config/recurring.yml")
 	policy := fs.Bool("policy", false, "check a policy in the service and answer 403 when it denies")
 	fs.Usage = func() { say(generateUsage) }
 
@@ -218,6 +223,11 @@ func generateIn(root string, args []string, out io.Writer) error {
 	if strings.TrimSpace(*every) != "" && generator != "job" {
 		return fmt.Errorf("generate %s: --every is for job", generator)
 	}
+	if strings.TrimSpace(*interval) != "" && generator != "job" {
+		return fmt.Errorf("generate %s: --interval is for job", generator)
+	}
+	// The schedule a job asked for, validated before anything is written.
+	var schedule generate.Schedule
 	if *onlySpec != "" {
 		if generator != "scaffold" && generator != "scaffold_controller" {
 			return fmt.Errorf("generate %s: --only is for scaffold and scaffold_controller", generator)
@@ -355,7 +365,11 @@ func generateIn(root string, args []string, out io.Writer) error {
 	case "job":
 		// Validate before enableJobs, so a bad name or a bad --every writes
 		// nothing, including the River wiring a first job would add.
-		files, wires, err = generate.Job(module, name, *every)
+		schedule, err = generate.ParseSchedule(*every, *interval)
+		if err != nil {
+			return fmt.Errorf("generate job: %w", err)
+		}
+		files, wires, err = generate.Job(module, name)
 		if err != nil {
 			return fmt.Errorf("generate job: %w", err)
 		}
@@ -375,15 +389,18 @@ func generateIn(root string, args []string, out io.Writer) error {
 				}
 			}
 		} else {
-			if strings.TrimSpace(*every) != "" {
-				src, readErr := os.ReadFile(jobsGo)
-				if readErr != nil {
-					return readErr
+			if !schedule.IsZero() {
+				// An app generated before config/recurring.yml has nothing
+				// that reads it. Say so before any file is written, and find
+				// an entry the file already has, or a file that does not
+				// parse, now too.
+				if _, statErr := os.Stat(filepath.Join(root, "app", "jobs", "recurring.go")); statErr != nil {
+					return fmt.Errorf("generate job: app/jobs has no recurring.go to read %s; run bogie app:update, then try again", generate.RecurringFile)
 				}
-				// An app generated before periodic jobs has nowhere to append the
-				// schedule. Say so before any file is written.
-				if !strings.Contains(string(src), "var periodic") {
-					return fmt.Errorf("generate job: app/jobs/jobs.go has no periodic slice for --every to register into; run bogie app:update, then try again")
+				if src, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(generate.RecurringFile))); readErr == nil {
+					if _, _, err := generate.AddRecurring(src, name, schedule); err != nil {
+						return fmt.Errorf("generate job: %w", err)
+					}
 				}
 			}
 			// app/jobs exists, so enableJobs is skipped, but an earlier run may
@@ -409,6 +426,9 @@ func generateIn(root string, args []string, out io.Writer) error {
 			defer func() {
 				for _, w := range would {
 					say("%12s  %s: %s\n", "insert", w.File, w.Line)
+				}
+				if !schedule.IsZero() {
+					say("%12s  %s: %s.%s\n", "insert", generate.RecurringFile, generate.RecurringEnv, name)
 				}
 			}()
 			wires = nil
@@ -597,11 +617,17 @@ func generateIn(root string, args []string, out io.Writer) error {
 	if err := wire(root, wires, pending, *pretend, report); err != nil {
 		return fmt.Errorf("generate %s: %w", generator, err)
 	}
-	// A periodic job imports robfig/cron. --pretend stops above, so this never
-	// runs for a dry run, and a second job finds the requirement already there.
-	if generator == "job" && strings.TrimSpace(*every) != "" && !*pretend {
-		if err := ensureCron(root, out); err != nil {
+	// A schedule is an entry in config/recurring.yml, under production:.
+	// app/jobs/recurring.go reads it with robfig/cron and yaml.v3, which
+	// --jobs already requires; an app whose go.mod lost them gets them back.
+	if generator == "job" && !schedule.IsZero() && (!*pretend || jobsExist(root)) {
+		if err := addRecurring(root, name, schedule, *pretend, report); err != nil {
 			return fmt.Errorf("generate job: %w", err)
+		}
+		if !*pretend {
+			if err := ensureRecurringModules(root, out); err != nil {
+				return fmt.Errorf("generate job: %w", err)
+			}
 		}
 	}
 	if generator == "channel" {
@@ -671,14 +697,59 @@ func generateIn(root string, args []string, out io.Writer) error {
 	return nil
 }
 
-// cronModule is the release a periodic job imports. River's cron example uses
-// this module; ParseStandard is the schedule the generator accepts.
+// cronModule is the release app/jobs/recurring.go parses cron: with. River's
+// cron example uses this module; ParseStandard is the schedule accepted.
 const cronModule = "github.com/robfig/cron/v3@v3.0.1"
 
-// ensureCron adds robfig/cron to the app when a periodic job needs it, and
-// leaves go.mod alone when the requirement is already there.
-func ensureCron(root string, out io.Writer) error {
-	return ensureModule(root, out, cronModule)
+// yamlModule is the release app/jobs/recurring.go reads config/recurring.yml
+// with. Every app already has it, indirectly, through Gin and credentials.
+const yamlModule = "gopkg.in/yaml.v3@v3.0.1"
+
+// ensureRecurringModules makes sure the app requires what recurring.go
+// imports, and leaves go.mod alone when it already does, as a --jobs app's
+// go.mod does from bogie new.
+func ensureRecurringModules(root string, out io.Writer) error {
+	for _, m := range []string{cronModule, yamlModule} {
+		if err := ensureModule(root, out, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// jobsExist reports whether the app has app/jobs/jobs.go yet.
+func jobsExist(root string) bool {
+	_, err := os.Stat(filepath.Join(root, "app", "jobs", "jobs.go"))
+	return err == nil
+}
+
+// addRecurring writes name's entry under production: in config/recurring.yml,
+// creating the file if the app has none (the developer deleted it, say), and
+// reports it like a wire line: insert, or identical when the same entry is
+// there already.
+func addRecurring(root, name string, s generate.Schedule, pretend bool, report func(scaffold.Action)) error {
+	path := filepath.Join(root, filepath.FromSlash(generate.RecurringFile))
+	src, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	out, present, err := generate.AddRecurring(src, name, s)
+	if err != nil {
+		return err
+	}
+	label := generate.RecurringFile + ": " + generate.RecurringEnv + "." + name
+	if present {
+		report(scaffold.Action{Op: "identical", Path: label})
+		return nil
+	}
+	report(scaffold.Action{Op: "insert", Path: label})
+	if pretend {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, out, 0o644)
 }
 
 // websocketModule is the WebSocket library a channel imports: context

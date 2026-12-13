@@ -173,7 +173,7 @@ One command surface, spelled the same everywhere:
 | `bogie g scaffold_controller admin/categories` | the HTTP half over a model that already exists, mounted under a namespace; the attributes are read from the model |
 | `bogie g controller posts index show` | a controller, registered as it is written |
 | `bogie g controller admin/reports` | a namespace is a package |
-| `bogie g job send_welcome` | a River worker on the same Postgres. `--every "0 9 * * *"` also registers it as a periodic job (RunOnStart off) |
+| `bogie g job send_welcome` | a River worker on the same Postgres. `--every "0 9 * * *"` or `--interval 15m` also schedules it under `production:` in `config/recurring.yml`, Rails 8-style (RunOnStart off) |
 | `bogie g config smtp address:req port:int=1025 password:secret` | a typed group of the credentials file, registered, with development values; `smtp.address` is `SMTP_ADDRESS` |
 | `bogie g policy post` | `app/policies/post_policy.go`: one function per action over an actor and the model, a table spec, and a service that checks it. Allows only what the actor owns |
 | `bogie g scaffold post … --policy` | the same, wired through the controller, which answers 403 on a denial. Needs `bogie g authentication token` first |

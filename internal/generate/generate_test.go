@@ -2,8 +2,6 @@ package generate
 
 import (
 	"flag"
-	"fmt"
-	"go/format"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -632,7 +630,7 @@ func TestModelWithUniqueAttribute(t *testing.T) {
 }
 
 func TestJob(t *testing.T) {
-	files, wires, err := Job("example.com/blog", "send_welcome", "")
+	files, wires, err := Job("example.com/blog", "send_welcome")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,71 +640,110 @@ func TestJob(t *testing.T) {
 	}
 	for _, f := range files {
 		if strings.Contains(f.Content, "Periodic") || strings.Contains(f.Content, "robfig/cron") {
-			t.Errorf("%s gained a periodic job with no --every:\n%s", f.Path, f.Content)
-		}
-	}
-}
-
-func TestPeriodicJob(t *testing.T) {
-	files, wires, err := Job("example.com/blog", "daily_digest", "0 9 * * *")
-	if err != nil {
-		t.Fatal(err)
-	}
-	golden(t, "job_daily_digest", files)
-	if len(wires) != 2 || wires[0].Line != "registered += add(workers, &DailyDigestWorker{Log: log})" ||
-		wires[1].Marker != "jobs" || wires[1].Line != "periodic = append(periodic, DailyDigestPeriodic())" {
-		t.Errorf("wires = %+v", wires)
-	}
-	var src string
-	for _, f := range files {
-		if f.Path == "app/jobs/daily_digest.go" {
-			src = f.Content
-		}
-		formatted, ferr := format.Source([]byte(f.Content))
-		if ferr != nil {
-			t.Fatalf("gofmt %s: %v", f.Path, ferr)
-		}
-		if string(formatted) != f.Content {
-			t.Errorf("%s is not gofmt-clean", f.Path)
-		}
-	}
-	for _, want := range []string{
-		`cron.ParseStandard("0 9 * * *")`,
-		"river.NewPeriodicJob(",
-		"RunOnStart: false",
-		"func DailyDigestPeriodic() *river.PeriodicJob",
-	} {
-		if !strings.Contains(src, want) {
-			t.Errorf("periodic job lacks %q", want)
+			t.Errorf("%s gained a schedule in Go; schedules live in config/recurring.yml:\n%s", f.Path, f.Content)
 		}
 	}
 	if p := JobPeriodicWirePrefix("daily_digest"); p.Line != "periodic = append(periodic, DailyDigestPeriodic())" {
-		t.Errorf("destroy prefix = %q", p.Line)
+		t.Errorf("legacy destroy prefix = %q", p.Line)
 	}
 }
 
-func TestPeriodicJobAcceptsDescriptorsAndZones(t *testing.T) {
-	for _, spec := range []string{"@daily", "@every 1h", "CRON_TZ=UTC 0 9 * * *", "  0 9 * * *  "} {
-		files, wires, err := Job("example.com/blog", "daily_digest", spec)
+func TestParseScheduleAcceptsCronAndIntervals(t *testing.T) {
+	for _, c := range []struct{ every, interval string }{
+		{"0 9 * * *", ""}, {"@daily", ""}, {"@every 1h", ""}, {"CRON_TZ=UTC 0 9 * * *", ""}, {"  0 9 * * *  ", ""},
+		{"", "15m"}, {"", " 1h30m "}, {"", ""},
+	} {
+		s, err := ParseSchedule(c.every, c.interval)
 		if err != nil {
-			t.Errorf("%q: %v", spec, err)
+			t.Errorf("%+v: %v", c, err)
 			continue
 		}
-		if len(wires) != 2 {
-			t.Errorf("%q: wires = %+v", spec, wires)
-		}
-		want := strings.TrimSpace(spec)
-		if !strings.Contains(files[0].Content, fmt.Sprintf("cron.ParseStandard(%q)", want)) {
-			t.Errorf("%q: schedule not in the file:\n%s", spec, files[0].Content)
+		if s.Cron != strings.TrimSpace(c.every) || s.Interval != strings.TrimSpace(c.interval) {
+			t.Errorf("%+v: got %+v", c, s)
 		}
 	}
 }
 
-func TestPeriodicJobRejectsABadSchedule(t *testing.T) {
-	for _, spec := range []string{"   ", "not a cron", "* * * * * *", "99 9 * * *", "CRON_TZ=Not/AZone 0 9 * * *"} {
-		if _, _, err := Job("example.com/blog", "daily_digest", spec); err == nil {
-			t.Errorf("%q accepted", spec)
+func TestParseScheduleRejectsBadSchedules(t *testing.T) {
+	for _, c := range []struct{ every, interval string }{
+		{"   ", ""}, {"not a cron", ""}, {"* * * * * *", ""}, {"99 9 * * *", ""}, {"CRON_TZ=Not/AZone 0 9 * * *", ""},
+		{"", "  "}, {"", "15"}, {"", "0s"}, {"", "-5m"}, {"0 9 * * *", "15m"},
+	} {
+		if _, err := ParseSchedule(c.every, c.interval); err == nil {
+			t.Errorf("%+v accepted", c)
 		}
+	}
+}
+
+// recurringTemplate is the shape bogie new writes: a header, production:
+// with commented examples.
+const recurringTemplate = "# header\nproduction:\n  # daily_digest:\n  #   cron: \"0 9 * * *\"\n"
+
+func TestAddRecurring(t *testing.T) {
+	out, present, err := AddRecurring([]byte(recurringTemplate), "daily_digest", Schedule{Cron: "0 9 * * *"})
+	if err != nil || present {
+		t.Fatalf("add: %v %v", present, err)
+	}
+	out, _, err = AddRecurring(out, "cleanup_sessions", Schedule{Interval: "15m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := recurringTemplate + "  daily_digest:\n    cron: \"0 9 * * *\"\n  cleanup_sessions:\n    interval: 15m\n"
+	if string(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+	// The same entry again is identical; another schedule under that name
+	// is the developer's to change.
+	if again, present, err := AddRecurring(out, "daily_digest", Schedule{Cron: "0 9 * * *"}); err != nil || !present || string(again) != string(out) {
+		t.Errorf("re-add: present=%v err=%v", present, err)
+	}
+	if _, _, err := AddRecurring(out, "daily_digest", Schedule{Interval: "1h"}); err == nil {
+		t.Error("a different schedule under the same name was accepted")
+	}
+}
+
+func TestAddRecurringGoesUnderProductionOnly(t *testing.T) {
+	src := "development:\n  tick:\n    interval: 1m\n\nproduction:\n  a:\n    interval: 1h\n\ntest:\n"
+	out, _, err := AddRecurring([]byte(src), "b", Schedule{Interval: "2h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "development:\n  tick:\n    interval: 1m\n\nproduction:\n  a:\n    interval: 1h\n  b:\n    interval: 2h\n\ntest:\n"
+	if string(out) != want {
+		t.Fatalf("got:\n%s", out)
+	}
+	// No production: section, or no file, gets one.
+	for src, want := range map[string]string{
+		"": "production:\n  b:\n    interval: 2h\n",
+		"development:\n  tick:\n    interval: 1m": "development:\n  tick:\n    interval: 1m\n\nproduction:\n  b:\n    interval: 2h\n",
+	} {
+		out, _, err := AddRecurring([]byte(src), "b", Schedule{Interval: "2h"})
+		if err != nil || string(out) != want {
+			t.Errorf("%q: got %q, %v", src, out, err)
+		}
+	}
+	for _, bad := range []string{"production: [\n", "- a\n", "production: {}\n"} {
+		if _, _, err := AddRecurring([]byte(bad), "b", Schedule{Interval: "2h"}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestRemoveRecurring(t *testing.T) {
+	src := "# header\nproduction:\n  # daily_digest:\n  #   cron: \"0 9 * * *\"\n  daily_digest:\n    cron: \"0 9 * * *\"\n  us_daily_digest:\n    job: daily_digest\n    cron: \"CRON_TZ=America/New_York 0 9 * * *\"\n    run_on_start: true\n  cleanup_sessions:\n    interval: 15m\ndevelopment:\n  daily_digest: {interval: 1m}\n"
+	out, removed, err := RemoveRecurring([]byte(src), "daily_digest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# header\nproduction:\n  # daily_digest:\n  #   cron: \"0 9 * * *\"\n  cleanup_sessions:\n    interval: 15m\ndevelopment:\n"
+	if string(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+	if strings.Join(removed, ",") != "production.daily_digest,production.us_daily_digest,development.daily_digest" {
+		t.Errorf("removed = %v", removed)
+	}
+	if again, removed, err := RemoveRecurring(out, "daily_digest"); err != nil || len(removed) != 0 || string(again) != string(out) {
+		t.Errorf("second remove: %v %v", removed, err)
 	}
 }
 

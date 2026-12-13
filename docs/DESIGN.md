@@ -913,20 +913,61 @@ Extraction, in order:
     with the worker role and River's dependencies for a problem that was
     really "no way back",
     not "the wrong default."
-6b. **Periodic jobs.** `bogie g job daily_digest --every "0 9 * * *"` registers
-    the job as a River `PeriodicJob` on that cron schedule, beside the worker
-    line, above the same `// bogie:jobs` marker. `jobs.Workers` returns the
-    slice and `app/application.go` sets `river.Config.PeriodicJobs`. The
-    schedule is robfig/cron's `ParseStandard` (five fields, `@daily`, or a
-    `CRON_TZ=` prefix), written into the job file as `NamePeriodic` and
-    appended from the registration line. `RunOnStart` is false: a new leader
-    does not enqueue one on election. Without `--every`, `g job` writes the
-    same worker and the same one line as before. `bogie d job` removes the
-    schedule line when it is there. River's periodic-job docs say insertion
-    is performed by the cluster's elected leader, one per database and schema,
-    so several workers do not each enqueue a copy; the schedule is in memory
-    on that leader, and a restart can skip a run. `--pretend` writes nothing,
-    including the cron module and the `--jobs` wiring a first job would add.
+6b. **Periodic jobs, in `config/recurring.yml`.** Decided 2026-12-13 for
+    v1.2.1 (issue #65), superseding the v0.7.0 shape that wrote each schedule
+    into Go. A `--jobs` app keeps its schedules where Rails 8 (Solid Queue)
+    does, in `config/recurring.yml`, keyed by environment:
+
+        production:
+          daily_digest:
+            cron: "0 9 * * *"
+          cleanup_sessions:
+            interval: 15m
+          us_daily_digest:
+            job: daily_digest
+            cron: "CRON_TZ=America/New_York 0 9 * * *"
+            run_on_start: true
+
+    The top-level keys are a closed set, the same three as `config.Env`
+    (development, test, production); anything else (`prod:`, `staging:`)
+    refuses to boot rather than silently never running. Staging is
+    `<APP>_ENV=production`, so it runs `production:`. An entry has exactly
+    one of `cron` (robfig/cron's `ParseStandard`: five fields, `@daily`,
+    or a `CRON_TZ=` prefix) and `interval` (a positive Go duration, as
+    `river.PeriodicInterval`), an optional `job` (the kind to enqueue,
+    default the entry's name) and an optional `run_on_start` (default
+    false: a deploy or a new leader does not enqueue one on election). The
+    entry's name is the periodic job's River `ID`.
+
+    `add[T]` in `app/jobs/jobs.go` records each registered worker's
+    `Kind()`, so every job is schedulable from the file with no per-job
+    code. `jobs.LoadRecurring(path, env)` in `app/jobs/recurring.go`
+    validates every section, not only the running one (an unknown field or
+    environment, an unregistered job, both or neither of cron and interval,
+    a bad cron or duration, malformed YAML), and returns the running
+    environment's periodic jobs; a missing file or section is none.
+    `app/application.go` appends them to the `periodic` that
+    `jobs.Workers` still returns (its three values are part of the 1.x
+    promise and printed in the Bogie Book), so a schedule written in Go
+    keeps working beside the file, and returns any error from
+    `NewApplication`: a bad file refuses to boot, as a bad setting does. The
+    path is `recurring.yml` in `<APP>_CONFIG_DIR` or `config`, as
+    `config.Load` reads, which is `/app/config` in the image.
+    `app/jobs/recurring_test.go` loads the app's own file in every
+    environment, so a typo under `production:` fails `go test` on a laptop.
+
+    `bogie g job NAME --every CRON` or `--interval DURATION` (exclusive,
+    validated before anything is written) writes the same plain job as
+    without, and appends an entry under `production:` only, as text, so
+    the file's comments survive; development runs a schedule when someone
+    copies it there on purpose. `bogie d job NAME` removes every entry named
+    NAME or with `job: NAME`, in any section, and still removes the
+    `periodic = append(periodic, NamePeriodic())` line an app from before
+    v1.2.1 has. `--pretend` writes nothing, including the `--jobs` wiring a
+    first job would add. River's periodic-job docs say insertion is performed
+    by the cluster's elected leader, one per database and schema, so several
+    workers do not each enqueue a copy; the schedule is in memory on that
+    leader, and a restart can skip a run.
 7. **Later:** regenerate a clean app with the tool and diff it against kchat.
 
 **Done 2026-10-03 (M4).** `bogie new kchat --module=github.com/klangtech/kchat

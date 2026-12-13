@@ -1,0 +1,50 @@
+{{if .Jobs}}package jobs_test
+
+import (
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"{{.Module}}/app/jobs"
+)
+
+var _ = Describe("LoadRecurring", func() {
+	BeforeEach(func() {
+		// LoadRecurring checks each job against the kinds Workers registered.
+		jobs.Workers(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	})
+
+	// The app's own schedules: a typo in any section fails here, before it
+	// fails a deploy.
+	It("accepts config/recurring.yml in every environment", func() {
+		path := filepath.Join("..", "..", "config", "recurring.yml")
+		for _, env := range []string{"development", "test", "production"} {
+			_, err := jobs.LoadRecurring(path, env)
+			Expect(err).NotTo(HaveOccurred(), env)
+		}
+	})
+
+	It("is no schedules without the file", func() {
+		periodic, err := jobs.LoadRecurring(filepath.Join(GinkgoT().TempDir(), "recurring.yml"), "production")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(periodic).To(BeEmpty())
+	})
+
+	DescribeTable("refuses",
+		func(src, want string) {
+			path := filepath.Join(GinkgoT().TempDir(), "recurring.yml")
+			Expect(os.WriteFile(path, []byte(src), 0o600)).To(Succeed())
+			_, err := jobs.LoadRecurring(path, "development")
+			Expect(err).To(MatchError(ContainSubstring(want)))
+		},
+		Entry("an unknown environment", "prod:\n  x:\n    interval: 1m\n", `unknown environment "prod"`),
+		Entry("an unknown field", "production:\n  x:\n    schedule: every day\n", "field schedule not found"),
+		Entry("an unregistered job", "production:\n  no_such_job:\n    interval: 1m\n", `no registered job "no_such_job"`),
+		Entry("malformed YAML", "production: [\n", "recurring.yml"),
+	)
+})
+{{end -}}

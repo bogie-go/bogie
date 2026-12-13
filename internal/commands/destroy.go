@@ -24,7 +24,8 @@ credentials stay, harmless. A namespaced controller's
 package goes too once it holds no controller, with the three lines that
 registered the namespace. A channel's file, its test and its three lines go;
 app/channels itself (the hub and the broadcasters) stays after the last one,
-as app/jobs does. A scaffold_controller leaves the model and its store,
+as app/jobs does. A job's entries in config/recurring.yml go with
+it, and so does the schedule line an app from before v1.2.1 has. A scaffold_controller leaves the model and its store,
 and a root one its views, which other controllers may use; a namespaced one
 removes the views it wrote (app/views/admin_categories.go). Nothing else is
 touched; a file you added to a package by hand stays.
@@ -111,6 +112,10 @@ func destroyIn(root string, args []string, out io.Writer) error {
 	var files []generate.File
 	var wires []generate.Wire
 	runSqlc := false
+	// A job's entries in config/recurring.yml, and the file without them.
+	var recurringPath string
+	var recurringOut []byte
+	var recurringRemoved []string
 	switch generator {
 	case "controller", "scaffold_controller":
 		// The same two files whatever actions generate was given. A scaffold
@@ -143,11 +148,21 @@ func destroyIn(root string, args []string, out io.Writer) error {
 	case "service":
 		files, err = generate.Service(module, name)
 	case "job":
-		files, _, err = generate.Job(module, name, "")
+		files, _, err = generate.Job(module, name)
 		wires = generate.JobWirePrefix(name)
-		// The schedule line exists only for a job generated with --every.
-		// Leaving it out otherwise keeps destroy's report for an ordinary job
-		// the same: no "absent" line for a registration that was never there.
+		// Its schedules in config/recurring.yml go too: every entry named
+		// for it or enqueueing it with job:. Worked out now, so a file that
+		// does not parse stops destroy before anything is removed.
+		if err == nil {
+			recurringPath = filepath.Join(root, filepath.FromSlash(generate.RecurringFile))
+			if src, readErr := os.ReadFile(recurringPath); readErr == nil {
+				recurringOut, recurringRemoved, err = generate.RemoveRecurring(src, name)
+			}
+		}
+		// The schedule line bogie before v1.2.1 wrote for --every exists only
+		// for such a job. Leaving it out otherwise keeps destroy's report for
+		// an ordinary job the same: no "absent" line for a registration that
+		// was never there.
 		if src, readErr := os.ReadFile(filepath.Join(root, "app", "jobs", "jobs.go")); readErr == nil {
 			periodic := generate.JobPeriodicWirePrefix(name)
 			if strings.Contains(string(src), periodic.Line) {
@@ -283,6 +298,14 @@ func destroyIn(root string, args []string, out io.Writer) error {
 	}
 	if err := unwire(root, remaining, *pretend, report); err != nil {
 		return fmt.Errorf("destroy %s: %w", generator, err)
+	}
+	for _, entry := range recurringRemoved {
+		report(scaffold.Action{Op: "remove", Path: generate.RecurringFile + ": " + entry})
+	}
+	if len(recurringRemoved) > 0 && !*pretend {
+		if err := os.WriteFile(recurringPath, recurringOut, 0o644); err != nil {
+			return fmt.Errorf("destroy %s: %w", generator, err)
+		}
 	}
 
 	if generator == "channel" && !*pretend {

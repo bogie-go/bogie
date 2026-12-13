@@ -47,9 +47,17 @@ func NewApplication(ctx context.Context) (*Application, error) {
 	cfg, log, store := core.Config, core.Log, core.Store
 {{if .Jobs}}
 	// River runs on the same Postgres, so a job enqueued in a transaction
-	// commits with the business row or not at all. The workers, and any
-	// periodic schedules, are registered in app/jobs; `bogie g job` adds one.
+	// commits with the business row or not at all. The workers are registered
+	// in app/jobs; `bogie g job` adds one.
 	workers, periodic, jobsRegistered := jobs.Workers(log)
+	// Their schedules are config/recurring.yml's section for this
+	// environment, added to any written in Go. A bad entry in any section
+	// refuses to boot, as a bad setting does.
+	recurring, err := jobs.LoadRecurring(jobs.RecurringFile(os.Getenv(config.ConfigDirVar)), cfg.Env)
+	if err != nil {
+		return nil, err
+	}
+	periodic = append(periodic, recurring...)
 	riverConfig := &river.Config{Logger: log, PeriodicJobs: periodic}
 	if jobsRegistered {
 		// Queues and Workers go together: a client with either alone is

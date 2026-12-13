@@ -26,7 +26,9 @@ delete it, or run `make server`, for a single boot with no watcher. Nothing
 reloads outside development: production runs the compiled binary.{{if .Jobs}}
 
 The worker runs beside it, with the same reload: `bogie worker`, or both at
-once with `bin/dev` (below).{{end}}
+once with `bin/dev` (below). It also enqueues the recurring jobs in
+`config/recurring.yml` for the running environment, as Rails 8 does; see
+AGENTS.md.{{end}}
 
 `bin/dev` (or `bogie dev`) starts everything in `Procfile.dev`: `web: bogie server`{{if .Jobs}}, `worker: bogie worker`{{end}}.
 Each line is a process, prefixed with its name in the output, and Ctrl-C stops
