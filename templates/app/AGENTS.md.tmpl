@@ -312,7 +312,7 @@ and an optional `CRON_TZ=UTC` prefix; with no prefix it is the process's
 local time zone. `interval` is a Go duration. Give exactly one.
 `app/jobs/recurring.go` checks every section at boot, so a bad entry (an
 unknown job or field, a typo such as `prod:`) refuses to start, and
-`app/jobs/recurring_test.go` checks it in `go test` and `bin/ci` first.
+`app/jobs/jobs_test.go` checks the app's own file in `go test` and `bin/ci` first.
 
 `run_on_start` is off by default. A deploy, or a new leader taking over, does
 not enqueue one immediately; the schedule does. Enqueue one by hand the same
