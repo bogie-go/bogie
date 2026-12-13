@@ -1,0 +1,27 @@
+{{if .Jobs}}# Recurring jobs: River enqueues these on a schedule, from the elected
+# worker, as Rails 8's config/recurring.yml does with Solid Queue.
+#
+# The top-level keys are the environments, exactly development, test and
+# production; anything else refuses to boot. Only the running environment's
+# section is scheduled, so a production: job never fires on a laptop. A
+# staging deployment runs with production behaviour, so it runs production:.
+#
+# Each entry is named, and its name is its periodic job's ID. It has exactly
+# one of cron (five fields, @daily, or a CRON_TZ= prefix) and interval (a Go
+# duration such as 15m), job (the kind to enqueue, default the entry's name)
+# and run_on_start (enqueue one as a worker becomes leader, default false).
+#
+# `bogie g job NAME --every "0 9 * * *"` (or --interval 15m) adds an entry
+# under production:, and `bogie d job NAME` removes it. Every section is
+# checked at boot and by go test, against the jobs registered in
+# app/jobs/jobs.go.
+production:
+  # daily_digest:
+  #   cron: "0 9 * * *"
+  # cleanup_sessions:
+  #   interval: 15m
+  # us_daily_digest:
+  #   job: daily_digest
+  #   cron: "CRON_TZ=America/New_York 0 9 * * *"
+  #   run_on_start: true
+{{end -}}

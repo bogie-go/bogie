@@ -13,7 +13,9 @@ require (
 	github.com/onsi/gomega v1.44.0
 	github.com/pressly/goose/v3 v3.27.3{{if .Jobs}}
 	github.com/riverqueue/river v0.48.0
-	github.com/riverqueue/river/riverdriver/riverpgxv5 v0.48.0{{end}}
+	github.com/riverqueue/river/riverdriver/riverpgxv5 v0.48.0
+	github.com/robfig/cron/v3 v3.0.1
+	gopkg.in/yaml.v3 v3.0.1{{end}}
 )
 
 // Pinned here so a fresh clone needs only Go: `go tool goose`, `go tool

@@ -281,21 +281,42 @@ transaction with `InsertTx`, so the job commits with the row or not at all.
 backlog never slows a request. Args are stored as JSON: carry ids, not
 records. River's schema is applied by `migrate`, not by db/migrate.
 
-#### Periodic jobs
+#### Recurring jobs: config/recurring.yml
 
     bogie g job daily_digest --every "0 9 * * *"
+    bogie g job cleanup_sessions --interval 15m
 
-registers that same job as a River periodic job. The worker line is unchanged,
-and a second line above `// bogie:jobs` appends a `river.PeriodicJob` whose
-schedule is the cron expression. `0 9 * * *` is 09:00 every day. The expression
-is robfig/cron's standard form: five fields (minute, hour, day of month, month,
-day of week), a descriptor such as `@daily` or `@every 1h`, and an optional
-`CRON_TZ=UTC` prefix. With no prefix the schedule uses the process's local
-time zone.
+write the same plain job as above, and schedule it in `config/recurring.yml`,
+the file Rails 8 uses, under `production:`:
 
-`RunOnStart` is left off. A deploy, or a new leader taking over, does not
-enqueue one immediately; the schedule does. Enqueue one by hand the same way
-as any other job, with `Insert`.
+    production:
+      daily_digest:
+        cron: "0 9 * * *"
+      cleanup_sessions:
+        interval: 15m
+      us_daily_digest:
+        job: daily_digest            # the kind to enqueue; default the entry's name
+        cron: "CRON_TZ=America/New_York 0 9 * * *"
+        run_on_start: true           # default false
+
+The top-level keys are exactly `development`, `test` and `production`; only
+the running environment's section is scheduled, so a production job never
+fires on a laptop. To try one locally, copy its entry under `development:`.
+Staging runs with production behaviour, so it runs `production:`. Edit the
+file by hand freely: any job registered in `app/jobs/jobs.go` can be
+scheduled, and an entry's name is its periodic job's ID.
+
+`cron` is robfig/cron's standard form: five fields (minute, hour, day of
+month, month, day of week), a descriptor such as `@daily` or `@every 1h`,
+and an optional `CRON_TZ=UTC` prefix; with no prefix it is the process's
+local time zone. `interval` is a Go duration. Give exactly one.
+`app/jobs/recurring.go` checks every section at boot, so a bad entry (an
+unknown job or field, a typo such as `prod:`) refuses to start, and
+`app/jobs/recurring_test.go` checks it in `go test` and `bin/ci` first.
+
+`run_on_start` is off by default. A deploy, or a new leader taking over, does
+not enqueue one immediately; the schedule does. Enqueue one by hand the same
+way as any other job, with `Insert`.
 
 River elects one leader per database and schema, and only that client inserts
 periodic jobs, so several worker processes do not each enqueue a copy. The web
@@ -303,7 +324,10 @@ process never starts its River client, so it does not lead and does not enqueue
 them; `bogie worker` does. The leader holds the schedule in memory, so after a
 restart the new leader starts from the current time and a run can be skipped.
 
-`bogie d job daily_digest` removes the schedule line with the worker line.
+`bogie d job daily_digest` removes its entries from `config/recurring.yml`
+with the worker line. A job from before v1.2.1 may still carry its schedule in
+Go (`DailyDigestPeriodic()` and a `periodic = append(...)` line); it keeps
+working, and `d job` removes that line too.
 
 {{end}}### Add a setting
 

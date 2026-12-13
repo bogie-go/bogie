@@ -127,12 +127,17 @@ generators() {
   # `app:update` merges a layout change, before writing the job as usual. The
   # app's own bin/ci below then also covers the worker role it just gained.
   # --pretend first: it must not add River, or anything else, with or
-  # without a periodic schedule.
+  # without a schedule.
   "$b" g job send_welcome --pretend || return 1
   test ! -d app/jobs || { echo "g job --pretend wrote files"; return 1; }
   "$b" g job daily_digest --every "0 9 * * *" --pretend || return 1
   test ! -d app/jobs || { echo "g job --every --pretend wrote files"; return 1; }
+  test ! -f config/recurring.yml || { echo "g job --every --pretend wrote config/recurring.yml"; return 1; }
   "$b" g job send_welcome || return 1
+  # Adding --jobs brings config/recurring.yml and what reads it.
+  for f in config/recurring.yml app/jobs/recurring.go app/jobs/recurring_test.go; do
+    test -f "$f" || { echo "adding --jobs did not write $f"; return 1; }
+  done
   # WebSocket channels: --pretend writes nothing; the first adds app/channels
   # (a Hub, a Broadcaster over Postgres LISTEN/NOTIFY, their tests),
   # coder/websocket and the hub's start and close; the second adds only itself.
@@ -417,12 +422,23 @@ jobs() {
   b="$CI_APP_DIR/bogie"
   "$b" g job send_welcome || return 1
   # --pretend with --every writes nothing when jobs already exist, either.
+  cp config/recurring.yml "$CI_JOBS_DIR/recurring.yml.new"
   "$b" g job weekly_digest --every "0 8 * * 1" --pretend || return 1
   test ! -f app/jobs/weekly_digest.go || { echo "g job --every --pretend wrote files"; return 1; }
+  cmp -s config/recurring.yml "$CI_JOBS_DIR/recurring.yml.new" || { echo "g job --every --pretend changed config/recurring.yml"; return 1; }
+  # A schedule is an entry under production: in config/recurring.yml, not Go:
+  # the job file is a plain job, and jobs.go has only its worker line.
   "$b" g job daily_digest --every "0 9 * * *" || return 1
-  grep -q 'periodic = append(periodic, DailyDigestPeriodic())' app/jobs/jobs.go || { echo "periodic job was not registered"; return 1; }
-  grep -q 'RunOnStart: false' app/jobs/daily_digest.go || { echo "RunOnStart was not left off"; return 1; }
+  "$b" g job cleanup_sessions --interval 15m || return 1
+  if "$b" g job weekly_digest --every "0 8 * * 1" --interval 1h 2>/dev/null; then echo "--every with --interval was accepted"; return 1; fi
+  test ! -f app/jobs/weekly_digest.go || { echo "a refused schedule wrote files"; return 1; }
+  awk '/^production:/{p=1;next} /^[^ #]/{p=0} p' config/recurring.yml > "$CI_JOBS_DIR/production.yml"
+  grep -q '^  daily_digest:$' "$CI_JOBS_DIR/production.yml" && grep -q '^    cron: "0 9 \* \* \*"$' "$CI_JOBS_DIR/production.yml" || { echo "daily_digest is not scheduled under production:"; return 1; }
+  grep -q '^  cleanup_sessions:$' "$CI_JOBS_DIR/production.yml" && grep -q '^    interval: 15m$' "$CI_JOBS_DIR/production.yml" || { echo "cleanup_sessions is not scheduled under production:"; return 1; }
+  if grep -q 'DailyDigestPeriodic' app/jobs/jobs.go; then echo "g job --every wrote a schedule into jobs.go"; return 1; fi
+  if grep -q 'Periodic' app/jobs/daily_digest.go; then echo "g job --every wrote a schedule into the job file"; return 1; fi
   grep -q 'PeriodicJobs: periodic' app/application.go || { echo "periodic jobs are not passed to River"; return 1; }
+  grep -q 'jobs.LoadRecurring(' app/application.go || { echo "app/application.go does not load config/recurring.yml"; return 1; }
   "$b" doctor || return 1
   # The image's ENTRYPOINT is the binary, so the job role's cmd is only the
   # argument: "blog worker" would run "blog blog worker" and serve again.
@@ -434,11 +450,45 @@ jobs() {
   "$CI_JOBS_DIR/blog/bin/ci" || return 1
   # Boot is the same with --jobs: the console reaches the store there too.
   cd "$CI_JOBS_DIR/blog" && go run . db prepare >/dev/null 2>&1 && echo '1 + 2' | "$b" console 2>/dev/null | grep -q '=> 3' || { echo "the console does not start in a --jobs app"; return 1; }
+  # The worker boots on config/recurring.yml: only this environment's
+  # section runs, so a development: entry with run_on_start is worked within
+  # seconds, and an entry naming no registered job refuses to boot.
+  recurring_boot || return 1
   "$b" d job daily_digest || return 1
   test ! -f app/jobs/daily_digest.go || { echo "daily_digest.go survived destroy"; return 1; }
-  if grep -q DailyDigest app/jobs/jobs.go; then echo "periodic registration survived destroy"; return 1; fi
+  if grep -q DailyDigest app/jobs/jobs.go; then echo "the registration survived destroy"; return 1; fi
+  if grep -q '^  daily_digest:' config/recurring.yml; then echo "the daily_digest entry survived destroy"; return 1; fi
+  "$b" d job cleanup_sessions || return 1
+  if grep -q '^  cleanup_sessions:' config/recurring.yml; then echo "the cleanup_sessions entry survived destroy"; return 1; fi
   "$b" d job send_welcome && "$b" doctor && cd "$OLDPWD" || return 1
   "$CI_JOBS_DIR/blog/bin/ci"
+}
+
+# The worker, built once, against two versions of config/recurring.yml, in
+# the --jobs app, whose development database `db prepare` just made.
+recurring_boot() {
+  cp config/recurring.yml "$CI_JOBS_DIR/recurring.yml.good"
+  go build -o "$CI_JOBS_DIR/blog-worker" . || return 1
+  printf 'development:\n  daily_digest:\n    interval: 1h\n    run_on_start: true\n' >> config/recurring.yml
+  timeout 45 "$CI_JOBS_DIR/blog-worker" worker > "$CI_JOBS_DIR/worker.log" 2>&1 &
+  w=$!
+  ok=1
+  for _ in $(seq 1 40); do
+    if grep -q 'daily_digest: not implemented yet' "$CI_JOBS_DIR/worker.log"; then ok=0; break; fi
+    sleep 1
+  done
+  kill -TERM "$w" 2>/dev/null; wait "$w" 2>/dev/null
+  if [ "$ok" -ne 0 ]; then cat "$CI_JOBS_DIR/worker.log"; echo "the worker did not run the development: schedule"; cp "$CI_JOBS_DIR/recurring.yml.good" config/recurring.yml; return 1; fi
+  cp "$CI_JOBS_DIR/recurring.yml.good" config/recurring.yml
+  printf 'development:\n  daily_digets:\n    interval: 1h\n' >> config/recurring.yml
+  timeout 45 "$CI_JOBS_DIR/blog-worker" worker > "$CI_JOBS_DIR/worker.log" 2>&1
+  code=$?
+  cp "$CI_JOBS_DIR/recurring.yml.good" config/recurring.yml
+  rm -f "$CI_JOBS_DIR/blog-worker"
+  if [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || ! grep -q 'recurring.yml: development.daily_digets: no registered job' "$CI_JOBS_DIR/worker.log"; then
+    cat "$CI_JOBS_DIR/worker.log"; echo "a bad config/recurring.yml did not refuse to boot (exit $code)"; return 1
+  fi
+  echo "recurring: ran the development: schedule, refused an unregistered job"
 }
 
 # bin/dev, the way a developer stops it. It is Procfile.dev run by goreman: the
