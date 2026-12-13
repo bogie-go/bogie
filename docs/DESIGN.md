@@ -953,7 +953,7 @@ Extraction, in order:
     `NewApplication`: a bad file refuses to boot, as a bad setting does. The
     path is `recurring.yml` in `<APP>_CONFIG_DIR` or `config`, as
     `config.Load` reads, which is `/app/config` in the image.
-    `app/jobs/recurring_test.go` loads the app's own file in every
+    `app/jobs/jobs_test.go`, beside its one call to `Workers`, loads the app's own file in every
     environment, so a typo under `production:` fails `go test` on a laptop.
 
     `bogie g job NAME --every CRON` or `--interval DURATION` (exclusive,
