@@ -12,7 +12,6 @@ out of Gin, sqlc, goose, River and Kamal, with generators that also wire the cod
   <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/bogie-go/bogie" alt="Go version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/bogie-go/bogie" alt="MIT License"></a>
   <a href="https://github.com/bogie-go/bogie/releases/latest"><img src="https://img.shields.io/github/v/release/bogie-go/bogie?sort=semver" alt="Release"></a>
-  <a href="https://github.com/sponsors/bogie-go"><img src="https://img.shields.io/badge/sponsors-GitHub-ea4aaa" alt="GitHub Sponsors"></a>
 </p>
 
 ```sh
@@ -297,11 +296,11 @@ change, change the doc first.
 A **bogie** (BOH-gee) is the wheeled frame under a rail car that carries it
 along the track. The car body, your application code, is yours.
 
+## License
+
+MIT. See [`LICENSE`](LICENSE).
+
 ## Sponsor
 
 Bogie is free and open source. If it saves you time, you can support its
 development through [GitHub Sponsors](https://github.com/sponsors/bogie-go).
-
-## License
-
-MIT. See [`LICENSE`](LICENSE).
