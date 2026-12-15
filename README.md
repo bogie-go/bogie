@@ -299,3 +299,8 @@ along the track. The car body, your application code, is yours.
 ## License
 
 MIT. See [`LICENSE`](LICENSE).
+
+## Sponsor
+
+Bogie is free and open source. If it saves you time, you can support its
+development through [GitHub Sponsors](https://github.com/sponsors/bogie-go).
