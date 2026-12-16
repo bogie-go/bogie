@@ -14,9 +14,9 @@ import (
 
 var _ = Describe("Maintenance", func() {
 	It("names the database and the same server's postgres database", func() {
-		name, admin, err := database.Maintenance("postgres://u:secret@localhost:5440/{{.Name}}_test?sslmode=disable")
+		name, admin, err := database.Maintenance("postgres://u:secret@localhost:5440/{{.DBName}}_test?sslmode=disable")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(name).To(Equal("{{.Name}}_test"))
+		Expect(name).To(Equal("{{.DBName}}_test"))
 		Expect(admin).To(Equal("postgres://u:secret@localhost:5440/postgres?sslmode=disable"))
 	})
 
@@ -30,7 +30,7 @@ var _ = Describe("Maintenance", func() {
 // one as a bare pgx dump, which reads the same whether Postgres is down, the
 // password is wrong, or the database was never created.
 var _ = Describe("Hint", func() {
-	const bundled = "postgres://postgres:postgres@localhost:5440/{{.Name}}_development?sslmode=disable"
+	const bundled = "postgres://postgres:postgres@localhost:5440/{{.DBName}}_development?sslmode=disable"
 	refused := fmt.Errorf("failed to connect: dial tcp 127.0.0.1:5440: connect: %w", syscall.ECONNREFUSED)
 
 	It("tells a refused connection to start Postgres, keeping the original error", func() {
@@ -44,7 +44,7 @@ var _ = Describe("Hint", func() {
 
 	// Someone else's Postgres: `make up` would be the wrong advice.
 	It("tells a non-bundled port how to repoint, not to run make up", func() {
-		own := database.Hint(refused, "postgres://me@localhost:5432/{{.Name}}_development").Error()
+		own := database.Hint(refused, "postgres://me@localhost:5432/{{.DBName}}_development").Error()
 
 		Expect(own).NotTo(ContainSubstring("make up"))
 		Expect(own).To(ContainSubstring("DATABASE_URL"))

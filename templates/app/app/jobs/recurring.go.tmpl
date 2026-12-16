@@ -1,0 +1,173 @@
+{{if .Jobs}}package jobs
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/riverqueue/river"
+	"github.com/robfig/cron/v3"
+	"gopkg.in/yaml.v3"
+)
+
+// recurringEnvs is the closed set of top-level keys config/recurring.yml may
+// have: the same three as config.Env. Anything else (prod:, staging:) is a
+// typo that would silently never run, so it is refused. A staging deployment
+// runs with production behaviour, so it runs the production: schedules.
+var recurringEnvs = []string{"development", "test", "production"}
+
+// RecurringEntry is one schedule in config/recurring.yml:
+//
+//	production:
+//	  daily_digest:
+//	    cron: "0 9 * * *"
+//	  cleanup_sessions:
+//	    interval: 15m
+//	  us_daily_digest:
+//	    job: daily_digest
+//	    cron: "CRON_TZ=America/New_York 0 9 * * *"
+//	    run_on_start: true
+//
+// The entry's name is its periodic job's ID, unique within an environment.
+type RecurringEntry struct {
+	// Job is the kind to enqueue; empty means the entry's name.
+	Job string `yaml:"job"`
+	// Cron is a standard cron schedule: five fields, a descriptor such as
+	// @daily, or a CRON_TZ= prefix. With no prefix it is the process's
+	// local time.
+	Cron string `yaml:"cron"`
+	// Interval is a Go duration, such as 15m or 1h30m. Exactly one of Cron
+	// and Interval is set.
+	Interval string `yaml:"interval"`
+	// RunOnStart enqueues one as soon as a worker becomes leader, as well as
+	// on the schedule. Off by default, so a deploy does not run every job.
+	RunOnStart bool `yaml:"run_on_start"`
+}
+
+// RecurringFile is recurring.yml in dir, the config directory config.Load
+// reads ({{.EnvPrefix}}_CONFIG_DIR), or in config when dir is empty, which is
+// the app root in development and /app/config in the image.
+func RecurringFile(dir string) string {
+	return filepath.Join(cmp.Or(dir, "config"), "recurring.yml")
+}
+
+// LoadRecurring reads config/recurring.yml at path and returns the periodic
+// jobs for env. Every section is validated, not only env's, so a typo under
+// production: fails go test on a laptop rather than the deploy. A missing
+// file, or no section for env, is no schedules and no error.
+//
+// It checks each job against the kinds Workers registered, so it runs after
+// Workers.
+func LoadRecurring(path, env string) ([]*river.PeriodicJob, error) {
+	src, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("recurring: %w", err)
+	}
+	sections, err := parseRecurring(src)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+
+	registry.Lock()
+	kinds := make(map[string]func() river.JobArgs, len(registry.kinds))
+	for k, v := range registry.kinds {
+		kinds[k] = v
+	}
+	registry.Unlock()
+
+	var errs []error
+	var periodic []*river.PeriodicJob
+	for _, section := range recurringEnvs {
+		entries := sections[section]
+		names := make([]string, 0, len(entries))
+		for name := range entries {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			job, err := periodicJob(name, entries[name], kinds)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %s.%s: %w", path, section, name, err))
+				continue
+			}
+			if section == env {
+				periodic = append(periodic, job)
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return periodic, nil
+}
+
+// parseRecurring decodes the file into its sections, refusing a top-level key
+// outside recurringEnvs and a field RecurringEntry does not have. A file of
+// only comments is empty, not an error.
+func parseRecurring(src []byte) (map[string]map[string]*RecurringEntry, error) {
+	var sections map[string]map[string]*RecurringEntry
+	dec := yaml.NewDecoder(bytes.NewReader(src))
+	dec.KnownFields(true)
+	if err := dec.Decode(&sections); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	for key := range sections {
+		if !slices.Contains(recurringEnvs, key) {
+			return nil, fmt.Errorf("unknown environment %q; the top-level keys are %s", key, strings.Join(recurringEnvs, ", "))
+		}
+	}
+	return sections, nil
+}
+
+// periodicJob builds one entry's periodic job, or says what is wrong with it.
+func periodicJob(name string, e *RecurringEntry, kinds map[string]func() river.JobArgs) (*river.PeriodicJob, error) {
+	if e == nil {
+		return nil, fmt.Errorf("needs cron or interval")
+	}
+	kind := e.Job
+	if kind == "" {
+		kind = name
+	}
+	args, ok := kinds[kind]
+	if !ok {
+		return nil, fmt.Errorf("no registered job %q; generate it with bogie g job %s, or set job: to one that is", kind, kind)
+	}
+	var schedule river.PeriodicSchedule
+	switch c, i := strings.TrimSpace(e.Cron), strings.TrimSpace(e.Interval); {
+	case c != "" && i != "":
+		return nil, fmt.Errorf("has both cron and interval; keep one")
+	case c != "":
+		s, err := cron.ParseStandard(c)
+		if err != nil {
+			return nil, fmt.Errorf("cron %q: %w", c, err)
+		}
+		schedule = s
+	case i != "":
+		d, err := time.ParseDuration(i)
+		if err != nil {
+			return nil, fmt.Errorf("interval %q: %w", i, err)
+		}
+		if d <= 0 {
+			return nil, fmt.Errorf("interval %q must be positive", i)
+		}
+		schedule = river.PeriodicInterval(d)
+	default:
+		return nil, fmt.Errorf("needs cron or interval")
+	}
+	return river.NewPeriodicJob(
+		schedule,
+		func() (river.JobArgs, *river.InsertOpts) { return args(), nil },
+		&river.PeriodicJobOpts{ID: name, RunOnStart: e.RunOnStart},
+	), nil
+}
+{{end -}}

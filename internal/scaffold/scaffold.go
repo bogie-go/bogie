@@ -17,12 +17,20 @@ import (
 
 // Vars is what a template can refer to.
 type Vars struct {
-	// Name is the app name: a Go identifier, lowercase, e.g. "blog".
+	// Name is the app name as typed: lowercase letters, digits, underscores
+	// and hyphens, e.g. "blog" or "bogie-console-demo". It is kept as typed
+	// for the directory, binary, image and service names. Anything that must
+	// be an identifier (an environment variable, a database name) takes
+	// EnvPrefix or DBName instead.
 	Name string
 	// Module is the Go module path of the generated app.
 	Module string
-	// EnvPrefix is Name upper-cased: BLOG_ENV, BLOG_ADDR.
+	// EnvPrefix is Name upper-cased, with hyphens as underscores (see
+	// EnvPrefix): BLOG_ENV, BLOG_ADDR, BOGIE_CONSOLE_DEMO_ENV.
 	EnvPrefix string
+	// DBName is Name with hyphens as underscores (see DBName): the stem of
+	// the Postgres databases, blog_development, bogie_console_demo_test.
+	DBName string
 	// LayoutVersion is recorded in bogie.toml for a later `bogie app:update`.
 	LayoutVersion string
 	// Jobs adds River: the worker role, app/jobs, the schema at boot.
@@ -33,6 +41,20 @@ type Vars struct {
 	IDScheme string
 	// Mascot is the welcome page's image as a data URI (templates.MascotDataURI).
 	Mascot string
+}
+
+// EnvPrefix is the prefix of an app's environment variables: the name
+// upper-cased, with hyphens as underscores, since a hyphen cannot be part of
+// a shell variable name. blog is BLOG, bogie-console-demo is BOGIE_CONSOLE_DEMO.
+func EnvPrefix(name string) string {
+	return strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+}
+
+// DBName is the stem of an app's Postgres database names: the name with
+// hyphens as underscores, so the databases are written without quoting.
+// blog is blog (blog_development), bogie-console-demo is bogie_console_demo.
+func DBName(name string) string {
+	return strings.ReplaceAll(name, "-", "_")
 }
 
 // Op is what happened to one file.

@@ -32,14 +32,14 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: {{.Name}}_development
+      POSTGRES_DB: {{.DBName}}_development
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       - pgdata:/var/lib/postgresql/data/pgdata
     ports:
       - "5440:5432"
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U postgres -d {{.Name}}_development" ]
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d {{.DBName}}_development" ]
       interval: 2s
       timeout: 3s
       retries: 15

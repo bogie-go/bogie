@@ -4,21 +4,28 @@
 // business row or not at all.
 //
 // `bogie g job send_welcome` writes a job and registers it below.
-// `bogie g job daily_digest --every "0 9 * * *"` also registers it as a
-// periodic job: River enqueues it on that cron schedule.
+// `bogie g job daily_digest --every "0 9 * * *"` also schedules it in
+// config/recurring.yml, under production:, and River enqueues it on that cron
+// schedule (see recurring.go).
 package jobs
 
 import (
 	"log/slog"
+	"sync"
 
 	"github.com/riverqueue/river"
 )
 
 // Workers is every worker the queue can run, the periodic jobs among them,
 // and whether any worker is registered. Each worker is one line above the
-// marker, with the dependencies it declares; a periodic job adds a second
-// line that appends its schedule. `bogie g job` inserts those lines and
-// `bogie d job` removes them.
+// marker, with the dependencies it declares. `bogie g job` inserts that line
+// and `bogie d job` removes it.
+//
+// Schedules live in config/recurring.yml, not here: every registered worker's
+// kind can be scheduled there, and LoadRecurring turns the entries for the
+// running environment into periodic jobs. periodic is still returned, so a
+// schedule written in Go (periodic = append(periodic, ...)) keeps working
+// beside the file.
 //
 // River refuses an empty bundle, and a new app has no jobs yet, so the third
 // value lets app/application.go run insert-only until the first worker
@@ -33,9 +40,21 @@ func Workers(log *slog.Logger) (*river.Workers, []*river.PeriodicJob, bool) {
 	return workers, periodic, registered > 0
 }
 
-// add registers one worker and counts it.
+// add registers one worker, records its kind for config/recurring.yml, and
+// counts it.
 func add[T river.JobArgs](workers *river.Workers, worker river.Worker[T]) int {
 	river.AddWorker(workers, worker)
+	var zero T
+	registry.Lock()
+	defer registry.Unlock()
+	registry.kinds[zero.Kind()] = func() river.JobArgs { return zero }
 	return 1
 }
+
+// registry is every kind add has registered, with the empty args a schedule
+// enqueues for it. Workers fills it, so LoadRecurring runs after Workers.
+var registry = struct {
+	sync.Mutex
+	kinds map[string]func() river.JobArgs
+}{kinds: map[string]func() river.JobArgs{}}
 {{end -}}

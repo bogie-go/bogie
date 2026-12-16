@@ -31,7 +31,7 @@ const developmentSettings = `# Development settings for %[1]s. Edit with: make c
 # Staging and production live in their own files with their own keys:
 #   make credentials ENV=production
 database:
-  url: postgres://postgres:postgres@localhost:5440/%[1]s_development?sslmode=disable
+  url: postgres://postgres:postgres@localhost:5440/%[2]s_development?sslmode=disable
 server:
   addr: ":8080"
   log_level: debug
@@ -67,7 +67,7 @@ func writeCredentials(dest string, vars scaffold.Vars, pretend bool, report func
 		return fmt.Errorf("new: %w", err)
 	}
 	editor := credentials.NewConfigEditor(dir, "credentials.yml.enc", "master.key", "")
-	yaml := fmt.Sprintf(developmentSettings, vars.Name)
+	yaml := fmt.Sprintf(developmentSettings, vars.Name, vars.DBName)
 	if err := editor.EncryptAndSave([]byte(yaml), hex.EncodeToString(key)); err != nil {
 		return fmt.Errorf("new: %w", err)
 	}

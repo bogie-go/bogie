@@ -1,0 +1,202 @@
+package channels
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// notifyChannel is the one Postgres channel every topic travels on. The
+// topic is inside the payload, so a topic can be any string and each server
+// LISTENs once.
+const notifyChannel = "bogie_channels"
+
+// The application_name of the LISTEN connection and of the publishing
+// connections, to tell them apart in pg_stat_activity.
+const (
+	listenerName  = "bogie-channels"
+	publisherName = "bogie-channels-publish"
+)
+
+// publishConns is the most connections Publish holds at once. A pg_notify is
+// over in a millisecond, so two serve a busy server.
+const publishConns = 2
+
+// A dropped LISTEN connection is reopened after minBackoff, doubling up to
+// maxBackoff while the database stays out of reach.
+const (
+	minBackoff = 100 * time.Millisecond
+	maxBackoff = 5 * time.Second
+)
+
+// PostgresBroadcaster is a Broadcaster over Postgres LISTEN/NOTIFY, on the
+// database the app already has. Each server running the app LISTENs on a
+// connection of its own, opened from the database URL rather than taken
+// from the store's pool, so a LISTEN that lasts as long as the process never
+// holds a slot a request needs. Publish is a pg_notify on a small pool of
+// the broadcaster's own (publishConns); Postgres hands it to every listener,
+// this server's included, and each delivers it to the subscribers of its
+// topic.
+//
+// When the LISTEN connection drops (a database restart, a failover, a
+// network blip) it is reopened with backoff and LISTENs again. NOTIFY is not
+// stored: what is published while a server is reconnecting does not reach
+// that server's clients. Broadcast what a client can fetch again, or have
+// clients refetch when they reconnect.
+type PostgresBroadcaster struct {
+	url  string
+	pub  *pgxpool.Pool
+	log  *slog.Logger
+	subs subscribers
+
+	cancel    context.CancelFunc
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+// NewPostgresBroadcaster connects and LISTENs before it returns, so a wrong
+// database URL stops the boot instead of failing quietly later.
+func NewPostgresBroadcaster(ctx context.Context, databaseURL string, log *slog.Logger) (*PostgresBroadcaster, error) {
+	pubConfig, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("channels: %w", err)
+	}
+	pubConfig.MaxConns = publishConns
+	pubConfig.MinConns = 0
+	pubConfig.ConnConfig.RuntimeParams["application_name"] = publisherName
+	pub, err := pgxpool.NewWithConfig(ctx, pubConfig)
+	if err != nil {
+		return nil, fmt.Errorf("channels: %w", err)
+	}
+	conn, err := listen(ctx, databaseURL)
+	if err != nil {
+		pub.Close()
+		return nil, err
+	}
+	// The listener outlives ctx, which may be a boot's; Close stops it.
+	runCtx, cancel := context.WithCancel(context.Background())
+	b := &PostgresBroadcaster{url: databaseURL, pub: pub, log: log, cancel: cancel, done: make(chan struct{})}
+	go b.run(runCtx, conn)
+	return b, nil
+}
+
+// Publish sends payload to topic's subscribers on every server. It runs
+// outside any transaction, so it goes out at once; a NOTIFY inside a
+// transaction would wait for its commit.
+func (b *PostgresBroadcaster) Publish(ctx context.Context, topic string, payload []byte) error {
+	msg, err := encode(topic, payload)
+	if err != nil {
+		return err
+	}
+	select {
+	case <-b.done:
+		return ErrClosed
+	default:
+	}
+	if _, err := b.pub.Exec(ctx, "SELECT pg_notify($1, $2)", notifyChannel, string(msg)); err != nil {
+		return fmt.Errorf("channels: publish to %s: %w", topic, err)
+	}
+	return nil
+}
+
+// Subscribe calls fn with every payload published to topic, from any server.
+func (b *PostgresBroadcaster) Subscribe(_ context.Context, topic string, fn func(payload []byte)) (func(), error) {
+	if topic == "" {
+		return nil, errors.New("channels: empty topic")
+	}
+	return b.subs.add(topic, fn), nil
+}
+
+// Close stops listening and closes its connections. It is safe to call more
+// than once.
+func (b *PostgresBroadcaster) Close() error {
+	b.closeOnce.Do(func() {
+		b.cancel()
+		<-b.done
+		b.pub.Close()
+	})
+	return nil
+}
+
+// listen opens the dedicated connection and LISTENs on it.
+func listen(ctx context.Context, databaseURL string) (*pgx.Conn, error) {
+	cfg, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("channels: %w", err)
+	}
+	cfg.RuntimeParams["application_name"] = listenerName
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("channels: listen: %w", err)
+	}
+	if _, err := conn.Exec(ctx, "LISTEN "+notifyChannel); err != nil {
+		_ = conn.Close(context.Background())
+		return nil, fmt.Errorf("channels: listen: %w", err)
+	}
+	return conn, nil
+}
+
+// run delivers notifications until ctx is cancelled, reopening the
+// connection whenever it drops.
+func (b *PostgresBroadcaster) run(ctx context.Context, conn *pgx.Conn) {
+	defer close(b.done)
+	for {
+		err := b.receive(ctx, conn)
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = conn.Close(closeCtx)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		b.log.Warn("channels: lost the LISTEN connection; reconnecting", "err", err)
+		if conn = b.reconnect(ctx); conn == nil {
+			return
+		}
+		b.log.Info("channels: listening again")
+	}
+}
+
+// receive hands each notification to the subscribers of its topic until the
+// connection fails or ctx is cancelled.
+func (b *PostgresBroadcaster) receive(ctx context.Context, conn *pgx.Conn) error {
+	for {
+		n, err := conn.WaitForNotification(ctx)
+		if err != nil {
+			return err
+		}
+		if n.Channel != notifyChannel {
+			continue
+		}
+		topic, payload, err := decode([]byte(n.Payload))
+		if err != nil {
+			b.log.Warn("channels: dropped a notification that is not an envelope", "err", err)
+			continue
+		}
+		b.subs.deliver(topic, payload)
+	}
+}
+
+// reconnect retries listen with backoff until it succeeds, or returns nil
+// once ctx is cancelled.
+func (b *PostgresBroadcaster) reconnect(ctx context.Context) *pgx.Conn {
+	wait := minBackoff
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+		conn, err := listen(ctx, b.url)
+		if err == nil {
+			return conn
+		}
+		wait = min(wait*2, maxBackoff)
+		b.log.Warn("channels: reconnect failed", "err", err, "retry_in", wait)
+	}
+}

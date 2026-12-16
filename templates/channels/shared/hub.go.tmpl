@@ -1,0 +1,280 @@
+package channels
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/coder/websocket"
+)
+
+const (
+	// sendBuffer is how many messages may wait for one client. A client
+	// further behind than that is disconnected (StatusPolicyViolation, "too
+	// slow") rather than holding up everyone else; it reconnects and
+	// refetches.
+	sendBuffer = 32
+	// writeTimeout bounds one write to one client.
+	writeTimeout = 10 * time.Second
+	// closeTimeout is how long Close waits for connections to finish
+	// closing before it closes the broadcaster anyway.
+	closeTimeout = 10 * time.Second
+)
+
+// Hub holds every open WebSocket connection by the topic it joined, and
+// writes each message its Broadcaster delivers to every connection on that
+// topic. There is one per process, built by Start in app/application.go and
+// shared by every channel.
+type Hub struct {
+	broadcaster Broadcaster
+	log         *slog.Logger
+	accept      websocket.AcceptOptions
+
+	mu        sync.Mutex
+	clients   map[*client]struct{}
+	closed    bool
+	running   sync.WaitGroup
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// HubOption changes how a Hub accepts connections.
+type HubOption func(*Hub)
+
+// WithOrigins lets browser pages on these other hosts connect, written as
+// coder/websocket's OriginPatterns: "app.example.com", "*.example.com". A
+// page on the server's own host can always connect; any other is refused
+// unless named here, so a page on another site cannot use a visitor's
+// cookies to open a connection as them.
+func WithOrigins(patterns ...string) HubOption {
+	return func(h *Hub) { h.accept.OriginPatterns = append(h.accept.OriginPatterns, patterns...) }
+}
+
+// AllowAnyOrigin skips the origin check when allow is true. app/application.go
+// passes true in development only, so a page from a dev server on another
+// port (Vite on :5173) can connect. Never in production.
+func AllowAnyOrigin(allow bool) HubOption {
+	return func(h *Hub) { h.accept.InsecureSkipVerify = allow }
+}
+
+// NewHub returns a Hub that fans out what broadcaster delivers.
+func NewHub(broadcaster Broadcaster, log *slog.Logger, opts ...HubOption) *Hub {
+	h := &Hub{broadcaster: broadcaster, log: log, clients: map[*client]struct{}{}}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
+}
+
+// Broadcast publishes payload to every connection on topic, on every server.
+func (h *Hub) Broadcast(ctx context.Context, topic string, payload []byte) error {
+	return h.broadcaster.Publish(ctx, topic, payload)
+}
+
+// Connections is how many connections are open on this server.
+func (h *Hub) Connections() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.clients)
+}
+
+// Received is what a channel does with a message one of its clients sent:
+// topic is the one that client joined. An error is logged and the
+// connection stays open.
+type Received func(ctx context.Context, topic string, msg []byte) error
+
+// Serve upgrades the request to a WebSocket, joins it to topic, and returns
+// once the connection has closed: the client left, fell too far behind, or
+// the hub is closing. received, when not nil, is called with each message
+// the client sends, one at a time, in order. A message over MaxPayload closes
+// the connection with StatusMessageTooBig.
+func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, topic string, received Received) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		http.Error(w, "shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	h.running.Add(1)
+	h.mu.Unlock()
+	defer h.running.Done()
+
+	// The server's read and write timeouts are for requests; a WebSocket
+	// stays open as long as its client wants, so lift them before the
+	// connection is taken over. A ResponseWriter that cannot has no timeouts
+	// to lift.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	conn, err := websocket.Accept(w, r, &h.accept)
+	if err != nil {
+		// Accept has answered already: 403 for a foreign origin, 426 for a
+		// request that did not ask to upgrade.
+		h.log.Debug("channels: not upgraded", "topic", topic, "err", err)
+		return
+	}
+	conn.SetReadLimit(MaxPayload)
+	c := &client{conn: conn, send: make(chan []byte, sendBuffer), stop: make(chan closeReason, 1)}
+
+	// The request's values, not its cancellation: the connection outlives
+	// the handler's usual life, and ends by closing.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	defer cancel()
+
+	// Subscribed before it counts as joined, so a test (or a caller) that
+	// sees it in Connections knows it will get the next broadcast.
+	unsubscribe, err := h.broadcaster.Subscribe(ctx, topic, c.offer)
+	if err != nil {
+		h.log.Error("channels: subscribe", "topic", topic, "err", err)
+		_ = conn.Close(websocket.StatusInternalError, "could not subscribe")
+		return
+	}
+	defer unsubscribe()
+	if !h.add(c) {
+		_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
+		return
+	}
+	defer h.remove(c)
+
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		h.read(ctx, c, topic, received)
+	}()
+
+	if code, reason, open := h.pump(ctx, c, readDone); open {
+		_ = conn.Close(code, reason)
+	} else {
+		_ = conn.CloseNow()
+	}
+	<-readDone
+}
+
+// pump writes what the broadcaster hands c until c is told to stop (open is
+// true, with the close code to send), or the connection fails or the client
+// goes (open is false).
+func (h *Hub) pump(ctx context.Context, c *client, readDone <-chan struct{}) (code websocket.StatusCode, reason string, open bool) {
+	for {
+		select {
+		case msg := <-c.send:
+			if err := c.write(ctx, msg); err != nil {
+				return 0, "", false
+			}
+		case why := <-c.stop:
+			return why.code, why.reason, true
+		case <-readDone:
+			return 0, "", false
+		}
+	}
+}
+
+// read hands each message the client sends to received until the
+// connection closes. It also keeps reading when received is nil: the
+// library answers pings and the closing handshake while a read is pending.
+func (h *Hub) read(ctx context.Context, c *client, topic string, received Received) {
+	for {
+		_, msg, err := c.conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		if received == nil {
+			continue
+		}
+		if err := received(ctx, topic, msg); err != nil {
+			h.log.Warn("channels: received", "topic", topic, "err", err)
+		}
+	}
+}
+
+func (h *Hub) add(c *client) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.clients[c] = struct{}{}
+	return true
+}
+
+func (h *Hub) remove(c *client) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.clients, c)
+}
+
+// Close tells every connection the server is going away (StatusGoingAway,
+// so its client knows to reconnect, to another server if there is one),
+// waits up to closeTimeout for them to close, then closes the broadcaster.
+// Serve refuses new connections from then on. Application.Close calls it;
+// it is safe to call more than once, and on a nil Hub.
+func (h *Hub) Close() error {
+	if h == nil {
+		return nil
+	}
+	h.closeOnce.Do(func() {
+		h.mu.Lock()
+		h.closed = true
+		for c := range h.clients {
+			c.stopWith(websocket.StatusGoingAway, "server shutting down")
+		}
+		h.mu.Unlock()
+
+		done := make(chan struct{})
+		go func() {
+			h.running.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(closeTimeout):
+			h.log.Warn("channels: connections still open after the close timeout", "open", h.Connections())
+		}
+		h.closeErr = h.broadcaster.Close()
+	})
+	return h.closeErr
+}
+
+// client is one open connection.
+type client struct {
+	conn *websocket.Conn
+	send chan []byte
+	stop chan closeReason
+}
+
+type closeReason struct {
+	code   websocket.StatusCode
+	reason string
+}
+
+// offer queues msg for the client without waiting: it runs on the
+// broadcaster's goroutine, which every other client is waiting on too.
+func (c *client) offer(msg []byte) {
+	select {
+	case c.send <- msg:
+	default:
+		c.stopWith(websocket.StatusPolicyViolation, "too slow")
+	}
+}
+
+// stopWith asks Serve to close the connection with code; the first ask wins.
+func (c *client) stopWith(code websocket.StatusCode, reason string) {
+	select {
+	case c.stop <- closeReason{code: code, reason: reason}:
+	default:
+	}
+}
+
+// write sends msg as a text message when it is UTF-8, binary otherwise.
+func (c *client) write(ctx context.Context, msg []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	typ := websocket.MessageText
+	if !utf8.Valid(msg) {
+		typ = websocket.MessageBinary
+	}
+	return c.conn.Write(ctx, typ, msg)
+}

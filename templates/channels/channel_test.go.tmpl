@@ -1,0 +1,72 @@
+package channels_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"time"
+
+	"github.com/coder/websocket"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"{{.Module}}/app/channels"
+)
+
+var _ = Describe("{{.Type}}Channel", func() {
+	var (
+		ctx     context.Context
+		hub     *channels.Hub
+		channel *channels.{{.Type}}Channel
+		server  *httptest.Server
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		hub = channels.NewHub(channels.NewMemoryBroadcaster(), quiet())
+		channel = channels.New{{.Type}}Channel(hub, quiet())
+		server = httptest.NewServer(channel)
+		DeferCleanup(server.Close)
+		DeferCleanup(hub.Close)
+	})
+
+	join := func(room string) *websocket.Conn {
+		GinkgoHelper()
+		conn, _, err := websocket.Dial(ctx, server.URL+"?room="+room, nil)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = conn.CloseNow() })
+		return conn
+	}
+
+	It("broadcasts what a client sends to everyone in its room", func() {
+		a, b, other := join("lobby"), join("lobby"), join("elsewhere")
+		Eventually(hub.Connections).Should(Equal(3))
+
+		Expect(a.Write(ctx, websocket.MessageText, []byte("hello"))).To(Succeed())
+		Expect(receive(ctx, a)).To(Equal("hello"))
+		Expect(receive(ctx, b)).To(Equal("hello"))
+		Expect(silent(ctx, other)).To(BeTrue())
+	})
+
+	It("delivers what the app broadcasts to a room", func() {
+		a := join("lobby")
+		Eventually(hub.Connections).Should(Equal(1))
+		Expect(channel.Broadcast(ctx, "lobby", []byte("from the app"))).To(Succeed())
+		Expect(receive(ctx, a)).To(Equal("from the app"))
+	})
+
+	It("refuses a room it cannot name", func() {
+		resp, err := http.Get(server.URL + "?room=no%20spaces")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(resp.Body.Close)
+		Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+	})
+
+	It("answers a plain request, not an upgrade, with 426", func() {
+		client := &http.Client{Timeout: 2 * time.Second}
+		resp, err := client.Get(server.URL)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(resp.Body.Close)
+		Expect(resp.StatusCode).To(Equal(http.StatusUpgradeRequired))
+	})
+})

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/bogie-go/bogie/internal/generate"
 	"github.com/bogie-go/bogie/internal/markers"
@@ -58,7 +59,9 @@ func wire(root string, wires []generate.Wire, pending map[string][]byte, pretend
 		}
 	}
 	for i, w := range wires {
-		report(scaffold.Action{Op: ops[i], Path: w.File + ": " + w.Line})
+		// A statement over several lines is reported by its first.
+		line, _, _ := strings.Cut(w.Line, "\n")
+		report(scaffold.Action{Op: ops[i], Path: w.File + ": " + line})
 	}
 	if pretend {
 		return nil

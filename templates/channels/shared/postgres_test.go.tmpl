@@ -1,0 +1,120 @@
+package channels_test
+
+import (
+	"context"
+	"net/http/httptest"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5/pgxpool"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"{{.Module}}/app/channels"
+	"{{.Module}}/test/testdb"
+)
+
+// Two servers of the same app, each with its own PostgresBroadcaster and Hub
+// on the test database, the way two containers behind a load balancer run:
+// what a client sends to one reaches the clients of both, through Postgres
+// LISTEN/NOTIFY and nothing else. Labelled postgres, so the tool's own tests
+// can run the rest of this suite without a database.
+var _ = Describe("PostgresBroadcaster", Label("postgres"), func() {
+	var (
+		ctx  context.Context
+		pool *pgxpool.Pool
+		url  string
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		pool = testdb.Pool(GinkgoT())
+		url = pool.Config().ConnConfig.ConnString()
+	})
+
+	// server starts one app server: a broadcaster, a hub and an HTTP server.
+	server := func() (*channels.PostgresBroadcaster, *channels.Hub, *httptest.Server) {
+		GinkgoHelper()
+		broadcaster, err := channels.NewPostgresBroadcaster(ctx, url, quiet())
+		Expect(err).NotTo(HaveOccurred())
+		hub := channels.NewHub(broadcaster, quiet())
+		srv := httptest.NewServer(serveTopic(hub))
+		DeferCleanup(srv.Close)
+		DeferCleanup(hub.Close)
+		return broadcaster, hub, srv
+	}
+
+	It("delivers across two servers: a client on each, and only on the topic", func() {
+		_, hubA, serverA := server()
+		_, hubB, serverB := server()
+		onA, onB := dial(ctx, serverA, "chat:lobby"), dial(ctx, serverB, "chat:lobby")
+		alsoOnB := dial(ctx, serverB, "chat:lobby")
+		elsewhere := dial(ctx, serverB, "chat:elsewhere")
+		Eventually(hubA.Connections).Should(Equal(1))
+		Eventually(hubB.Connections).Should(Equal(3))
+
+		Expect(onA.Write(ctx, websocket.MessageText, []byte("hello from A"))).To(Succeed())
+		Expect(receive(ctx, onA)).To(Equal("hello from A"))
+		Expect(receive(ctx, onB)).To(Equal("hello from A"))
+		Expect(receive(ctx, alsoOnB)).To(Equal("hello from A"))
+
+		Expect(onB.Write(ctx, websocket.MessageText, []byte("and back from B"))).To(Succeed())
+		Expect(receive(ctx, onA)).To(Equal("and back from B"))
+		Expect(receive(ctx, onB)).To(Equal("and back from B"))
+		Expect(receive(ctx, alsoOnB)).To(Equal("and back from B"))
+		Expect(silent(ctx, elsewhere)).To(BeTrue())
+	})
+
+	It("carries binary payloads intact", func() {
+		a, _, _ := server()
+		b, _, _ := server()
+		got := make(chan []byte, 1)
+		_, err := b.Subscribe(ctx, "files", func(p []byte) { got <- p })
+		Expect(err).NotTo(HaveOccurred())
+		payload := []byte{0x00, 0xff, 0xfe, 'o', 'k'}
+		Expect(a.Publish(ctx, "files", payload)).To(Succeed())
+		Eventually(got, 2*time.Second).Should(Receive(Equal(payload)))
+	})
+
+	It("refuses a payload over MaxPayload before it reaches Postgres", func() {
+		broadcaster, _, _ := server()
+		err := broadcaster.Publish(ctx, "chat:lobby", []byte(strings.Repeat("a", 8000)))
+		Expect(err).To(MatchError(channels.ErrPayloadTooLarge))
+		Expect(err.Error()).NotTo(ContainSubstring("SQLSTATE"))
+	})
+
+	It("listens on a connection of its own, named in pg_stat_activity", func() {
+		server()
+		var listeners int
+		Expect(pool.QueryRow(ctx,
+			"SELECT count(*) FROM pg_stat_activity WHERE application_name = 'bogie-channels' AND datname = current_database() AND query LIKE 'LISTEN%'").
+			Scan(&listeners)).To(Succeed())
+		Expect(listeners).To(BeNumerically(">=", 1))
+	})
+
+	It("reconnects and listens again when its connection is dropped", func() {
+		a, _, _ := server()
+		b, _, _ := server()
+		got := make(chan string, 16)
+		_, err := b.Subscribe(ctx, "status", func(p []byte) { got <- string(p) })
+		Expect(err).NotTo(HaveOccurred())
+
+		// What a database restart or a failover does to every listener.
+		_, err = pool.Exec(ctx,
+			"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'bogie-channels' AND datname = current_database()")
+		Expect(err).NotTo(HaveOccurred())
+
+		// NOTIFY is not stored, so what goes out mid-reconnect is lost; keep
+		// publishing until one arrives.
+		Eventually(func() bool {
+			Expect(a.Publish(ctx, "status", []byte("back"))).To(Succeed())
+			select {
+			case msg := <-got:
+				return msg == "back"
+			case <-time.After(100 * time.Millisecond):
+				return false
+			}
+		}, 10*time.Second, 50*time.Millisecond).Should(BeTrue())
+	})
+})

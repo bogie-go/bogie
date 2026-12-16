@@ -1,0 +1,57 @@
+package channels
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+)
+
+// {{.Type}}Channel is the {{.Name}} WebSocket endpoint, mounted at {{.Path}} in
+// app/controllers/routes.go. A client joins one room, named in the query
+// string, and gets every message broadcast to that room:
+//
+//	const ws = new WebSocket("ws://localhost:8080{{.Path}}?room=lobby")
+//	ws.onmessage = (e) => console.log(e.data)
+//	ws.send("hello")
+//
+// With no room it joins "lobby". What a client sends goes to Received,
+// which by default broadcasts it to everyone in the room, on every server.
+type {{.Type}}Channel struct {
+	Hub *Hub
+	Log *slog.Logger
+}
+
+// New{{.Type}}Channel builds the channel on the app's one Hub. Dependencies (a
+// store, a service) go here as fields, declared as the smallest interface
+// this channel uses, and are passed on its line in app/application.go.
+func New{{.Type}}Channel(hub *Hub, log *slog.Logger) *{{.Type}}Channel {
+	return &{{.Type}}Channel{Hub: hub, Log: log}
+}
+
+// ServeHTTP decides who may connect and which room they join, then hands
+// the connection to the hub. A refusal here is an ordinary HTTP answer, so
+// this is where to check a token or a session, before Serve.
+func (ch *{{.Type}}Channel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	room, err := Room(r, "lobby")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ch.Hub.Serve(w, r, Topic({{printf "%q" .Name}}, room), ch.Received)
+}
+
+// Received is called with each message a client in topic sends, in order.
+// It broadcasts the message to the room as it came; validate it, store it or
+// reshape it here first. An error is logged and the client stays connected.
+func (ch *{{.Type}}Channel) Received(ctx context.Context, topic string, msg []byte) error {
+	return ch.Hub.Broadcast(ctx, topic, msg)
+}
+
+// Broadcast sends payload to everyone in room, on every server, from
+// anywhere the channel is passed to: a controller after a write, a job when
+// it finishes.
+//
+//	server.{{.Type}}Channel.Broadcast(ctx, "lobby", []byte(`{"id":1}`))
+func (ch *{{.Type}}Channel) Broadcast(ctx context.Context, room string, payload []byte) error {
+	return ch.Hub.Broadcast(ctx, Topic({{printf "%q" .Name}}, room), payload)
+}

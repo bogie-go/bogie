@@ -1,0 +1,57 @@
+// Package channels is the app's WebSocket side. It is opt-in: the first
+// `bogie g channel NAME` wrote it, and nothing here exists in an app that
+// never asked for it. Three parts:
+//
+//   - Hub (hub.go) holds every open connection by the topic it joined and
+//     writes each message to the connections on its topic.
+//   - Broadcaster (broadcaster.go) carries a message published on one server
+//     to the subscribers of its topic on every server running this app.
+//     PostgresBroadcaster (postgres.go) does it with LISTEN/NOTIFY on the
+//     database the app already has: no Redis.
+//   - One <name>_channel.go per channel, an http.Handler mounted in
+//     app/controllers/routes.go at /ws/<name>.
+//
+// Gin stops at app/controllers, as everywhere else: a channel is a plain
+// http.Handler, and routes.go mounts it with gin.WrapH.
+package channels
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"regexp"
+)
+
+// Start opens a PostgresBroadcaster on databaseURL and returns a Hub over
+// it. app/application.go calls it once, at boot;
+// Application.Close closes the hub, which closes the broadcaster.
+func Start(ctx context.Context, databaseURL string, log *slog.Logger, opts ...HubOption) (*Hub, error) {
+	broadcaster, err := NewPostgresBroadcaster(ctx, databaseURL, log)
+	if err != nil {
+		return nil, err
+	}
+	return NewHub(broadcaster, log, opts...), nil
+}
+
+// Topic is the name a channel's room is broadcast under: chat and lobby make
+// "chat:lobby". The channel's name in it keeps two channels from sharing a
+// room by accident.
+func Topic(channel, room string) string { return channel + ":" + room }
+
+// roomPattern is what a room named in a query string may be: short, and
+// nothing a log line or a topic would trip over.
+var roomPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// Room reads the room a client asked for, ?room=..., or fallback when it
+// named none.
+func Room(r *http.Request, fallback string) (string, error) {
+	room := r.URL.Query().Get("room")
+	if room == "" {
+		return fallback, nil
+	}
+	if !roomPattern.MatchString(room) {
+		return "", fmt.Errorf("room %q: up to 64 letters, digits, '.', '-' and '_'", room)
+	}
+	return room, nil
+}

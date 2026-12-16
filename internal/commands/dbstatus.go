@@ -16,6 +16,8 @@ import (
 	"github.com/bogie-go/credentials/pkg/credentials"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/bogie-go/bogie/internal/scaffold"
 )
 
 // toolTasks are colon tasks the tool runs itself. They are not in the proxy
@@ -127,7 +129,7 @@ type appConfig struct {
 // default. Everywhere else a credentials file is read when one exists, and an
 // environment variable wins over the file.
 func databaseURL(root, name string) (string, error) {
-	prefix := strings.ToUpper(name)
+	prefix := scaffold.EnvPrefix(name)
 	envName := prefix + "_ENV"
 	env := envOr(envName, "development")
 	switch env {
@@ -194,7 +196,7 @@ func databaseURL(root, name string) (string, error) {
 func defaultDatabaseURL(name, env string) string {
 	switch env {
 	case "development", "test":
-		return "postgres://postgres:postgres@localhost:5440/" + name + "_" + env + "?sslmode=disable"
+		return "postgres://postgres:postgres@localhost:5440/" + scaffold.DBName(name) + "_" + env + "?sslmode=disable"
 	default:
 		return ""
 	}

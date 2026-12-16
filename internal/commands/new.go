@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"strings"
 
 	"github.com/bogie-go/bogie/internal/generate"
 	"github.com/bogie-go/bogie/internal/scaffold"
@@ -19,9 +18,13 @@ import (
 // app:update` knows exactly which templates produced the app: see Version in
 // version.go.
 
-// A name becomes a Go module path segment, a package name, an env prefix and a
-// binary name, so it is held to the strictest of those.
-var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+// A name is the app's directory, binary, image and service name, so it is a
+// lowercase word that starts with a letter: letters, digits, underscores and
+// hyphens, as in rails new my-app, not ending in a hyphen. What cannot hold a
+// hyphen (the environment variable prefix, the Postgres database names) is
+// derived from it, with the hyphens as underscores: see scaffold.EnvPrefix and
+// scaffold.DBName.
+var namePattern = regexp.MustCompile(`^[a-z]([a-z0-9_-]*[a-z0-9_])?$`)
 
 // New handles `bogie new NAME`.
 func New(args []string, out io.Writer) error {
@@ -61,7 +64,7 @@ func New(args []string, out io.Writer) error {
 	}
 	name := positional[0]
 	if !namePattern.MatchString(name) {
-		return fmt.Errorf("new: %q is not a valid name: lowercase letters, digits and underscores, starting with a letter", name)
+		return fmt.Errorf("new: %q is not a valid name: lowercase letters, digits, underscores and hyphens, starting with a letter and not ending in a hyphen (my_app and my-app are fine)", name)
 	}
 	if *module == "" {
 		*module = name
@@ -74,7 +77,8 @@ func New(args []string, out io.Writer) error {
 	vars := scaffold.Vars{
 		Name:          name,
 		Module:        *module,
-		EnvPrefix:     strings.ToUpper(name),
+		EnvPrefix:     scaffold.EnvPrefix(name),
+		DBName:        scaffold.DBName(name),
 		LayoutVersion: Version(),
 		Jobs:          *jobs,
 		IDScheme:      string(scheme),

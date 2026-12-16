@@ -62,13 +62,27 @@ func treeBytes(t *testing.T, root string) map[string]string {
 	return out
 }
 
-// A periodic job is registered above the same marker as its worker, then
-// destroy takes both lines and both files back out. go get adds the cron
-// module the generated file imports.
-func TestPeriodicJobGenerateAndDestroy(t *testing.T) {
+// recurringYml is the file a current --jobs app starts with: production:
+// and commented examples.
+const recurringYml = "# header\nproduction:\n  # daily_digest:\n  #   cron: \"0 9 * * *\"\n"
+
+// scheduledFixture is jobsFixture with what reads config/recurring.yml.
+func scheduledFixture(t *testing.T) string {
+	t.Helper()
 	root := jobsFixture(t)
+	writeFile(t, root, "app/jobs/recurring.go", "package jobs\n\nimport (\n\t_ \"github.com/robfig/cron/v3\"\n\t_ \"gopkg.in/yaml.v3\"\n)\n")
+	writeFile(t, root, "config/recurring.yml", recurringYml)
+	return root
+}
+
+// A scheduled job is one worker line in jobs.go, like any other, and an
+// entry under production: in config/recurring.yml; destroy takes the files,
+// the line and every entry for it back out. go get adds the modules
+// recurring.go imports, which the fixture's go.mod lacks.
+func TestScheduledJobGenerateAndDestroy(t *testing.T) {
+	root := scheduledFixture(t)
 	var out bytes.Buffer
-	// A plain job stays registered when the periodic one is removed.
+	// A plain job stays registered when the scheduled one is removed.
 	if err := generateIn(root, []string{"job", "send_welcome"}, &out); err != nil {
 		t.Fatalf("generate send_welcome: %v\n%s", err, out.String())
 	}
@@ -76,84 +90,110 @@ func TestPeriodicJobGenerateAndDestroy(t *testing.T) {
 	if err := generateIn(root, []string{"job", "daily_digest", "--every", "0 9 * * *"}, &out); err != nil {
 		t.Fatalf("generate: %v\n%s", err, out.String())
 	}
+	if err := generateIn(root, []string{"job", "cleanup_sessions", "--interval", "15m"}, &out); err != nil {
+		t.Fatalf("generate --interval: %v\n%s", err, out.String())
+	}
 	jobs := readFile(t, root, "app/jobs/jobs.go")
-	for _, want := range []string{
-		"registered += add(workers, &DailyDigestWorker{Log: log})",
-		"periodic = append(periodic, DailyDigestPeriodic())",
-		"// bogie:jobs",
-	} {
-		if !strings.Contains(jobs, want) {
-			t.Errorf("jobs.go lacks %q:\n%s", want, jobs)
+	if !strings.Contains(jobs, "registered += add(workers, &DailyDigestWorker{Log: log})") {
+		t.Errorf("jobs.go lacks the worker:\n%s", jobs)
+	}
+	if strings.Contains(jobs, "periodic = append") {
+		t.Errorf("jobs.go gained a schedule in Go:\n%s", jobs)
+	}
+	if src := readFile(t, root, "app/jobs/daily_digest.go"); strings.Contains(src, "Periodic") || strings.Contains(src, "robfig/cron") {
+		t.Errorf("daily_digest.go is not a plain job:\n%s", src)
+	}
+	want := recurringYml + "  daily_digest:\n    cron: \"0 9 * * *\"\n  cleanup_sessions:\n    interval: 15m\n"
+	if got := readFile(t, root, "config/recurring.yml"); got != want {
+		t.Errorf("config/recurring.yml:\n%s\nwant:\n%s", got, want)
+	}
+	mod := readFile(t, root, "go.mod")
+	for _, m := range []string{"github.com/robfig/cron/v3", "gopkg.in/yaml.v3"} {
+		if !strings.Contains(mod, m) {
+			t.Errorf("go.mod did not gain %s:\n%s", m, mod)
 		}
 	}
-	src := readFile(t, root, "app/jobs/daily_digest.go")
-	for _, want := range []string{
-		`cron.ParseStandard("0 9 * * *")`,
-		"river.NewPeriodicJob(",
-		"RunOnStart: false",
-		"func DailyDigestPeriodic() *river.PeriodicJob",
-	} {
-		if !strings.Contains(src, want) {
-			t.Errorf("daily_digest.go lacks %q:\n%s", want, src)
-		}
-	}
-	if !strings.Contains(readFile(t, root, "go.mod"), "github.com/robfig/cron/v3") {
-		t.Fatalf("go.mod did not gain robfig/cron:\n%s", readFile(t, root, "go.mod"))
-	}
-	for _, want := range []string{"create  app/jobs/daily_digest.go", "insert  app/jobs/jobs.go: periodic = append"} {
+	for _, want := range []string{"create  app/jobs/daily_digest.go", "insert  config/recurring.yml: production.daily_digest", "insert  config/recurring.yml: production.cleanup_sessions"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
+	}
+	// The same schedule again changes nothing.
+	out.Reset()
+	if err := generateIn(root, []string{"job", "daily_digest", "--every", "0 9 * * *"}, &out); err != nil {
+		t.Fatalf("generate again: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "identical  config/recurring.yml: production.daily_digest") {
+		t.Errorf("second run:\n%s", out.String())
 	}
 
 	out.Reset()
 	if err := destroyIn(root, []string{"job", "daily_digest"}, &out); err != nil {
 		t.Fatalf("destroy: %v\n%s", err, out.String())
 	}
-	if _, err := os.Stat(filepath.Join(root, "app/jobs/daily_digest.go")); err == nil {
-		t.Error("daily_digest.go survived destroy")
-	}
-	if _, err := os.Stat(filepath.Join(root, "app/jobs/daily_digest_test.go")); err == nil {
-		t.Error("daily_digest_test.go survived destroy")
+	for _, f := range []string{"app/jobs/daily_digest.go", "app/jobs/daily_digest_test.go"} {
+		if _, err := os.Stat(filepath.Join(root, f)); err == nil {
+			t.Errorf("%s survived destroy", f)
+		}
 	}
 	jobs = readFile(t, root, "app/jobs/jobs.go")
 	if strings.Contains(jobs, "DailyDigest") {
-		t.Errorf("periodic registration survived destroy:\n%s", jobs)
+		t.Errorf("registration survived destroy:\n%s", jobs)
 	}
 	if !strings.Contains(jobs, "registered += add(workers, &SendWelcomeWorker{Log: log})") {
 		t.Errorf("destroy removed the other job:\n%s", jobs)
 	}
-	if strings.Contains(out.String(), "absent") {
-		t.Errorf("destroy reported an absent line:\n%s", out.String())
+	want = recurringYml + "  cleanup_sessions:\n    interval: 15m\n"
+	if got := readFile(t, root, "config/recurring.yml"); got != want {
+		t.Errorf("config/recurring.yml after destroy:\n%s", got)
+	}
+	if !strings.Contains(out.String(), "remove  config/recurring.yml: production.daily_digest") || strings.Contains(out.String(), "absent") {
+		t.Errorf("destroy output:\n%s", out.String())
 	}
 }
 
-// Without --every the registration is the one worker line, and destroy does
-// not go looking for a periodic line that was never written.
-func TestJobWithoutEveryIsUnchanged(t *testing.T) {
+// An app generated before v1.2.1 has jobs with a schedule in Go: a
+// <Name>Periodic function and a periodic = append line. Destroy still takes
+// that line out.
+func TestDestroyRemovesALegacyPeriodicLine(t *testing.T) {
 	root := jobsFixture(t)
+	writeFile(t, root, "app/jobs/jobs.go", strings.Replace(jobsGo, "\t// bogie:jobs\n",
+		"\tregistered += add(workers, &DailyDigestWorker{Log: log})\n\tperiodic = append(periodic, DailyDigestPeriodic())\n\t// bogie:jobs\n", 1))
+	writeFile(t, root, "app/jobs/daily_digest.go", "package jobs\n")
+	var out bytes.Buffer
+	if err := destroyIn(root, []string{"job", "daily_digest"}, &out); err != nil {
+		t.Fatalf("destroy: %v\n%s", err, out.String())
+	}
+	if jobs := readFile(t, root, "app/jobs/jobs.go"); jobs != jobsGo {
+		t.Errorf("jobs.go after destroy:\n%s", jobs)
+	}
+}
+
+// Without a schedule the registration is the one worker line, nothing goes
+// into config/recurring.yml, and destroy does not mention a schedule.
+func TestJobWithoutScheduleIsUnchanged(t *testing.T) {
+	root := scheduledFixture(t)
 	var out bytes.Buffer
 	if err := generateIn(root, []string{"job", "send_welcome"}, &out); err != nil {
 		t.Fatalf("generate: %v\n%s", err, out.String())
 	}
-	jobs := readFile(t, root, "app/jobs/jobs.go")
-	if strings.Contains(jobs, "periodic = append") || strings.Contains(jobs, "SendWelcomePeriodic") {
-		t.Errorf("a plain job registered a schedule:\n%s", jobs)
+	if strings.Contains(readFile(t, root, "app/jobs/jobs.go"), "periodic = append") {
+		t.Error("a plain job registered a schedule")
 	}
-	if strings.Contains(readFile(t, root, "app/jobs/send_welcome.go"), "robfig/cron") {
-		t.Error("a plain job imported cron")
+	if readFile(t, root, "config/recurring.yml") != recurringYml {
+		t.Error("a plain job changed config/recurring.yml")
 	}
 	out.Reset()
 	if err := destroyIn(root, []string{"job", "send_welcome"}, &out); err != nil {
 		t.Fatalf("destroy: %v\n%s", err, out.String())
 	}
-	if strings.Contains(out.String(), "periodic") {
+	if strings.Contains(out.String(), "periodic") || strings.Contains(out.String(), "recurring") {
 		t.Errorf("destroy of a plain job mentioned a schedule:\n%s", out.String())
 	}
 }
 
-// --pretend writes nothing: not the job, not the registration, not a cron
-// requirement, and not the River wiring a first job would add.
+// --pretend writes nothing: not the job, not the registration, not the
+// entry, not a module, and not the River wiring a first job would add.
 func TestJobEveryPretendWritesNothing(t *testing.T) {
 	t.Run("no jobs yet", func(t *testing.T) {
 		root := t.TempDir()
@@ -170,7 +210,7 @@ func TestJobEveryPretendWritesNothing(t *testing.T) {
 		for _, want := range []string{
 			"--jobs would be added first",
 			"create  app/jobs/daily_digest.go",
-			"periodic = append(periodic, DailyDigestPeriodic())",
+			"insert  config/recurring.yml: production.daily_digest",
 		} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("output lacks %q:\n%s", want, out.String())
@@ -182,49 +222,67 @@ func TestJobEveryPretendWritesNothing(t *testing.T) {
 	})
 
 	t.Run("jobs already there", func(t *testing.T) {
-		root := jobsFixture(t)
+		root := scheduledFixture(t)
 		before := treeBytes(t, root)
 		var out bytes.Buffer
-		if err := generateIn(root, []string{"job", "daily_digest", "--pretend", "--every", "0 9 * * *"}, &out); err != nil {
+		if err := generateIn(root, []string{"job", "cleanup_sessions", "--pretend", "--interval", "15m"}, &out); err != nil {
 			t.Fatal(err)
 		}
 		if diff := treeDiff(before, treeBytes(t, root)); diff != "" {
 			t.Errorf("--pretend changed files:\n%s", diff)
 		}
-		if !strings.Contains(out.String(), "insert  app/jobs/jobs.go: periodic = append(periodic, DailyDigestPeriodic())") {
+		if !strings.Contains(out.String(), "insert  config/recurring.yml: production.cleanup_sessions") {
 			t.Errorf("output:\n%s", out.String())
 		}
 	})
 }
 
-func TestJobEveryRefusesWhatItCannotRegister(t *testing.T) {
-	root := jobsFixture(t)
+func TestJobScheduleRefusesWhatItCannotRegister(t *testing.T) {
+	root := scheduledFixture(t)
 	before := treeBytes(t, root)
 	var out bytes.Buffer
-	if err := generateIn(root, []string{"controller", "posts", "index", "--every", "0 9 * * *"}, &out); err == nil || !strings.Contains(err.Error(), "--every is for job") {
-		t.Fatalf("controller --every: %v", err)
+	for _, args := range [][]string{
+		{"controller", "posts", "index", "--every", "0 9 * * *"},
+		{"controller", "posts", "index", "--interval", "15m"},
+	} {
+		if err := generateIn(root, args, &out); err == nil || !strings.Contains(err.Error(), "is for job") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	// Bad or conflicting schedules are refused before anything is written.
+	for _, args := range [][]string{
+		{"job", "daily_digest", "--every", "not a cron"},
+		{"job", "daily_digest", "--interval", "soon"},
+		{"job", "daily_digest", "--interval", "0s"},
+		{"job", "daily_digest", "--every", "0 9 * * *", "--interval", "15m"},
+	} {
+		if err := generateIn(root, args, &out); err == nil {
+			t.Errorf("%v accepted", args)
+		}
 	}
 	if diff := treeDiff(before, treeBytes(t, root)); diff != "" {
-		t.Errorf("controller --every wrote files:\n%s", diff)
+		t.Errorf("a refused schedule wrote files:\n%s", diff)
 	}
-	// An app from before periodic jobs has the marker and no slice. Nothing
-	// is written: the error comes before the files.
-	writeFile(t, root, "app/jobs/jobs.go", strings.ReplaceAll(jobsGo, "\tvar periodic []*river.PeriodicJob\n", ""))
+	// An entry of that name with another schedule is the developer's.
+	writeFile(t, root, "config/recurring.yml", recurringYml+"  daily_digest:\n    interval: 1h\n")
 	before = treeBytes(t, root)
-	out.Reset()
-	err := generateIn(root, []string{"job", "daily_digest", "--every", "0 9 * * *"}, &out)
+	if err := generateIn(root, []string{"job", "daily_digest", "--every", "0 9 * * *"}, &out); err == nil || !strings.Contains(err.Error(), "differently") {
+		t.Fatalf("conflicting entry: %v", err)
+	}
+	if diff := treeDiff(before, treeBytes(t, root)); diff != "" {
+		t.Errorf("a conflicting entry wrote files:\n%s", diff)
+	}
+	// An app from before config/recurring.yml has nothing that reads it.
+	if err := os.Remove(filepath.Join(root, "app/jobs/recurring.go")); err != nil {
+		t.Fatal(err)
+	}
+	before = treeBytes(t, root)
+	err := generateIn(root, []string{"job", "weekly_digest", "--every", "0 8 * * 1"}, &out)
 	if err == nil || !strings.Contains(err.Error(), "app:update") {
-		t.Fatalf("old jobs.go: %v", err)
+		t.Fatalf("no recurring.go: %v", err)
 	}
 	if diff := treeDiff(before, treeBytes(t, root)); diff != "" {
 		t.Errorf("a refused --every wrote files:\n%s", diff)
-	}
-	out.Reset()
-	if err := generateIn(root, []string{"job", "daily_digest", "--every", "not a cron"}, &out); err == nil {
-		t.Fatal("bad cron accepted")
-	}
-	if diff := treeDiff(before, treeBytes(t, root)); diff != "" {
-		t.Errorf("a bad cron wrote files:\n%s", diff)
 	}
 }
 
@@ -247,11 +305,12 @@ func treeDiff(before, after map[string]string) string {
 	return b.String()
 }
 
-// The periodic job has to compile in an app, and destroy has to leave that
-// app compiling with the schedule gone. This is the generator against the
-// real templates, modules included; the worker boot lives in bin/ci, which
-// has the database.
-func TestPeriodicJobAppBuildsThenDestroyRemovesIt(t *testing.T) {
+// The scheduled job has to compile and pass its tests in a real app, with
+// config/recurring.yml read by the generated app/jobs/recurring.go; a typo
+// in any environment's section fails those tests; and destroy leaves the app
+// compiling with the entry gone. The worker boot lives in bin/ci, which has
+// the database.
+func TestScheduledJobAppBuildsThenDestroyRemovesIt(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
 	var out bytes.Buffer
@@ -263,23 +322,15 @@ func TestPeriodicJobAppBuildsThenDestroyRemovesIt(t *testing.T) {
 	if err := generateIn(app, []string{"job", "daily_digest", "--every", "0 9 * * *"}, &out); err != nil {
 		t.Fatalf("generate: %v\n%s", err, out.String())
 	}
+	if err := generateIn(app, []string{"job", "cleanup_sessions", "--interval", "15m"}, &out); err != nil {
+		t.Fatalf("generate --interval: %v\n%s", err, out.String())
+	}
 	t.Logf("generator output:\n%s", out.String())
-	for _, rel := range []string{"app/jobs/daily_digest.go", "app/jobs/jobs.go", "app/application.go"} {
-		body := readFile(t, app, rel)
-		switch rel {
-		case "app/jobs/daily_digest.go":
-			if !strings.Contains(body, "RunOnStart: false") || !strings.Contains(body, "NewPeriodicJob") {
-				t.Fatalf("%s missing periodic config", rel)
-			}
-		case "app/jobs/jobs.go":
-			if !strings.Contains(body, "periodic = append(periodic, DailyDigestPeriodic())") {
-				t.Fatalf("%s missing periodic registration:\n%s", rel, body)
-			}
-		case "app/application.go":
-			if !strings.Contains(body, "PeriodicJobs: periodic") {
-				t.Fatalf("%s does not pass periodic jobs to River:\n%s", rel, body)
-			}
-		}
+	if body := readFile(t, app, "app/application.go"); !strings.Contains(body, "PeriodicJobs: periodic") || !strings.Contains(body, "jobs.LoadRecurring(") {
+		t.Fatalf("app/application.go does not load config/recurring.yml into River:\n%s", body)
+	}
+	if body := readFile(t, app, "config/recurring.yml"); !strings.Contains(body, "  daily_digest:\n    cron: \"0 9 * * *\"\n") || !strings.Contains(body, "  cleanup_sessions:\n    interval: 15m\n") {
+		t.Fatalf("config/recurring.yml:\n%s", body)
 	}
 	if err := goCmd(app, "build", "./..."); err != nil {
 		t.Fatalf("build: %v", err)
@@ -290,15 +341,25 @@ func TestPeriodicJobAppBuildsThenDestroyRemovesIt(t *testing.T) {
 	if err := goCmd(app, "test", "./app/jobs"); err != nil {
 		t.Fatalf("app/jobs tests: %v", err)
 	}
+	// A typo under development: (not the running test env) still fails.
+	good := readFile(t, app, "config/recurring.yml")
+	writeFile(t, app, "config/recurring.yml", good+"development:\n  daily_digets:\n    interval: 1m\n")
+	if err := goCmd(app, "test", "./app/jobs"); err == nil {
+		t.Fatal("app/jobs tests passed with an unregistered job in config/recurring.yml")
+	}
+	writeFile(t, app, "config/recurring.yml", good)
+
 	out.Reset()
-	if err := destroyIn(app, []string{"job", "daily_digest"}, &out); err != nil {
-		t.Fatalf("destroy: %v\n%s", err, out.String())
+	for _, job := range []string{"daily_digest", "cleanup_sessions"} {
+		if err := destroyIn(app, []string{"job", job}, &out); err != nil {
+			t.Fatalf("destroy: %v\n%s", err, out.String())
+		}
 	}
 	if _, err := os.Stat(filepath.Join(app, "app/jobs/daily_digest.go")); err == nil {
 		t.Fatal("daily_digest.go survived destroy")
 	}
-	if strings.Contains(readFile(t, app, "app/jobs/jobs.go"), "DailyDigest") {
-		t.Fatal("periodic registration survived destroy")
+	if body := readFile(t, app, "config/recurring.yml"); strings.Contains(body, "  daily_digest:\n    cron") || strings.Contains(body, "cleanup_sessions:\n    interval") {
+		t.Fatalf("entries survived destroy:\n%s", body)
 	}
 	if err := goCmd(app, "build", "./..."); err != nil {
 		t.Fatalf("build after destroy: %v", err)

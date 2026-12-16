@@ -46,8 +46,8 @@ var _ = Describe("Load", func() {
 			Expect(cfg.Server.Addr).To(Equal(":8080"))
 			Expect(cfg.Server.LogLevel).To(Equal("info"))
 			Expect(cfg.Server.ShutdownGrace.Seconds()).To(BeNumerically("==", 10))
-			Expect(cfg.Database.URL).To(Equal("postgres://postgres:postgres@localhost:5440/{{.Name}}_test?sslmode=disable"),
-				"the compose stack's {{.Name}}_test")
+			Expect(cfg.Database.URL).To(Equal("postgres://postgres:postgres@localhost:5440/{{.DBName}}_test?sslmode=disable"),
+				"the compose stack's {{.DBName}}_test")
 			Expect(cfg.Database.MigrateAtBoot).To(BeTrue())
 		})
 
@@ -55,20 +55,20 @@ var _ = Describe("Load", func() {
 		// never follow a DATABASE_URL exported for development (or by another
 		// app in the same shell); it moves only with its own variable.
 		It("ignores the shared DATABASE_URL", func() {
-			t.Setenv("DATABASE_URL", "postgres://postgres:postgres@localhost:5440/{{.Name}}_development?sslmode=disable")
+			t.Setenv("DATABASE_URL", "postgres://postgres:postgres@localhost:5440/{{.DBName}}_development?sslmode=disable")
 
 			cfg, err := config.Load()
 			Expect(err).NotTo(HaveOccurred())
-			Expect(cfg.Database.URL).To(Equal("postgres://postgres:postgres@localhost:5440/{{.Name}}_test?sslmode=disable"))
+			Expect(cfg.Database.URL).To(Equal("postgres://postgres:postgres@localhost:5440/{{.DBName}}_test?sslmode=disable"))
 		})
 
 		It("follows its own database variable", func() {
-			t.Setenv("DATABASE_URL", "postgres://postgres:postgres@localhost:5440/{{.Name}}_development?sslmode=disable")
-			t.Setenv(config.TestDatabaseURLVar, "postgres://ci:ci@db:5432/{{.Name}}_test")
+			t.Setenv("DATABASE_URL", "postgres://postgres:postgres@localhost:5440/{{.DBName}}_development?sslmode=disable")
+			t.Setenv(config.TestDatabaseURLVar, "postgres://ci:ci@db:5432/{{.DBName}}_test")
 
 			cfg, err := config.Load()
 			Expect(err).NotTo(HaveOccurred())
-			Expect(cfg.Database.URL).To(Equal("postgres://ci:ci@db:5432/{{.Name}}_test"))
+			Expect(cfg.Database.URL).To(Equal("postgres://ci:ci@db:5432/{{.DBName}}_test"))
 		})
 
 		It("never reads a credentials file, even when one is right there", func() {
@@ -80,7 +80,7 @@ var _ = Describe("Load", func() {
 		})
 
 		It("redacts the database password when printed", func() {
-			t.Setenv(config.TestDatabaseURLVar, "postgres://app:hunter2@db:5432/{{.Name}}")
+			t.Setenv(config.TestDatabaseURLVar, "postgres://app:hunter2@db:5432/{{.DBName}}")
 			cfg, err := config.Load()
 			Expect(err).NotTo(HaveOccurred())
 

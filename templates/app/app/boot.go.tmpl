@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"time"
 
 	"{{.Module}}/app/services/database"
 	"{{.Module}}/app/services/migrate"
@@ -23,17 +24,27 @@ type Core struct {
 	Store  *adapter.Store
 }
 
-// BootOption changes how Boot starts the app. The server and `bogie runner`
-// take none.
+// BootOption changes how Boot starts the app. Only `bogie console` passes any
+// (WithLogger and WithQueryLog); the server and `bogie runner` take none.
 type BootOption func(*bootOptions)
 
-type bootOptions struct{ log *slog.Logger }
+type bootOptions struct {
+	log      *slog.Logger
+	queryLog func(sql string, args []any, d time.Duration, err error)
+}
 
 // WithLogger replaces the logger Boot would build from the configuration, for
 // `bogie console`, which keeps start-up quiet: its logger says nothing of a
 // schema that was already current.
 func WithLogger(l *slog.Logger) BootOption {
 	return func(o *bootOptions) { o.log = l }
+}
+
+// WithQueryLog hands every statement the Store runs to fn once it has
+// finished, for `bogie console` to print: the SQL, its bound arguments, the
+// time it took and the error it ended with. See adapter.WithQueryLog.
+func WithQueryLog(fn func(sql string, args []any, d time.Duration, err error)) BootOption {
+	return func(o *bootOptions) { o.queryLog = fn }
 }
 
 // Boot loads the configuration, brings the schema up to date when the
@@ -75,7 +86,11 @@ func Boot(ctx context.Context, configOut io.Writer, opts ...BootOption) (*Core, 
 		}
 	}
 
-	store, err := adapter.Open(ctx, cfg.Database.URL)
+	var open []adapter.OpenOption
+	if o.queryLog != nil {
+		open = append(open, adapter.WithQueryLog(o.queryLog))
+	}
+	store, err := adapter.Open(ctx, cfg.Database.URL, open...)
 	if err != nil {
 		return nil, database.Hint(err, cfg.Database.URL)
 	}

@@ -1,0 +1,38 @@
+{{if .Jobs}}package jobs_test
+
+import (
+	"os"
+	"path/filepath"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"{{.Module}}/app/jobs"
+)
+
+var _ = Describe("LoadRecurring", func() {
+	// LoadRecurring checks each job against the kinds Workers registered.
+	// The app's own config/recurring.yml is checked beside the one call to
+	// Workers, in jobs_test.go; these cases need no registered job, so they
+	// never call Workers and pass whatever order the specs run in.
+
+	It("is no schedules without the file", func() {
+		periodic, err := jobs.LoadRecurring(filepath.Join(GinkgoT().TempDir(), "recurring.yml"), "production")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(periodic).To(BeEmpty())
+	})
+
+	DescribeTable("refuses",
+		func(src, want string) {
+			path := filepath.Join(GinkgoT().TempDir(), "recurring.yml")
+			Expect(os.WriteFile(path, []byte(src), 0o600)).To(Succeed())
+			_, err := jobs.LoadRecurring(path, "development")
+			Expect(err).To(MatchError(ContainSubstring(want)))
+		},
+		Entry("an unknown environment", "prod:\n  x:\n    interval: 1m\n", `unknown environment "prod"`),
+		Entry("an unknown field", "production:\n  x:\n    schedule: every day\n", "field schedule not found"),
+		Entry("an unregistered job", "production:\n  no_such_job:\n    interval: 1m\n", `no registered job "no_such_job"`),
+		Entry("malformed YAML", "production: [\n", "recurring.yml"),
+	)
+})
+{{end -}}

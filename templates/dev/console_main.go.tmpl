@@ -21,7 +21,9 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reeflective/readline"
 	"github.com/reeflective/readline/inputrc"
@@ -30,6 +32,7 @@ import (
 	"golang.org/x/term"
 
 	"{{.Module}}/app"
+	"{{.Module}}/config"
 	"{{.Module}}/db/sqlc"
 )
 
@@ -65,6 +68,31 @@ var _ *sqlc.Queries
 `
 
 func main() { os.Exit(run()) }
+
+// poolTracer is the pgx.QueryTracer on the console's own pool (q and db), the
+// counterpart of what app.WithQueryLog does for the store. It lives here, not
+// in the app, because only the host may import pgx for this.
+type poolTracer struct {
+	log func(sql string, args []any, d time.Duration, err error)
+}
+
+type tracedQuery struct {
+	sql  string
+	args []any
+	at   time.Time
+}
+
+type tracedQueryKey struct{}
+
+func (t poolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, tracedQueryKey{}, tracedQuery{sql: data.SQL, args: data.Args, at: time.Now()})
+}
+
+func (t poolTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if q, ok := ctx.Value(tracedQueryKey{}).(tracedQuery); ok {
+		t.log(q.sql, q.args, time.Since(q.at), data.Err)
+	}
+}
 
 // bootLog is the logger the console boots the app with. A person at a prompt
 // does not need "schema up to date", so INFO and below are dropped; warnings
@@ -140,6 +168,8 @@ func storeExamples(store any) (get, list string) {
 func run() int {
 	echo := flag.Bool("echo", false, "repeat each input line before its result, for a transcript")
 	bogieVersion := flag.String("bogie-version", "", "the version of bogie that started this console")
+	sqlFlag := flag.Bool("sql", false, "print the SQL that runs, even when input is piped")
+	noSQL := flag.Bool("no-sql", false, "do not print the SQL that runs, even at a terminal")
 	flag.Parse()
 
 	ctx := context.Background()
@@ -148,10 +178,20 @@ func run() int {
 	// the session is the plain text it always was.
 	edit, color := Plan(interactive, isTerminal(os.Stdout), os.Getenv)
 
+	sqlOn, err := SQLDefault(interactive, *sqlFlag, *noSQL)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "console:", err)
+		return 2
+	}
+	// The SQL log stays off through start-up (migrations, pings and the
+	// applied-migrations count are not the person's queries) and is switched
+	// on below, once the first prompt is about to appear.
+	qlog := &SQLLog{Out: os.Stderr, Color: color}
+
 	// Quiet start-up, like a Rails console: no configuration summary and no
 	// INFO lines. Warnings and errors still print.
 	log, migrated := newBootLog()
-	core, err := app.Boot(ctx, nil, app.WithLogger(log))
+	core, err := app.Boot(ctx, nil, app.WithLogger(log){{if .QueryLog}}, app.WithQueryLog(qlog.Log){{end}})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "console:", err)
 		return 1
@@ -161,7 +201,13 @@ func run() int {
 	// The raw sqlc queries, for the odd thing the store has no method for. A
 	// second pool, because the store keeps its own private; it connects only
 	// when first used.
-	pool, err := pgxpool.New(ctx, core.Config.Database.URL)
+	poolCfg, err := pgxpool.ParseConfig(core.Config.Database.URL)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "console:", err)
+		return 1
+	}
+	poolCfg.ConnConfig.Tracer = poolTracer{log: qlog.Log}
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "console:", err)
 		return 1
@@ -192,10 +238,19 @@ func run() int {
 			fmt.Fprintf(w, "%s\n", appliedLine(ctx, pool, migrated))
 		}
 		fmt.Fprintln(w, `Type "help" for help.`)
+{{- if not .QueryLog}}
+		if !*noSQL {
+			fmt.Fprintln(os.Stderr, "sql: the store's queries are not logged yet: run bogie app:update")
+		}
+{{- end}}
 	}
+	// Production data does not belong in a terminal's scrollback: the SQL is
+	// shown, its arguments are not.
+	qlog.Redact = core.Config.Env == config.EnvProduction
+	qlog.Set(sqlOn)
 	get, list := storeExamples(core.Store)
 	session := Session{
-		In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Prompt: interactive, Echo: *echo, Color: color,
+		In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Prompt: interactive, Echo: *echo, Color: color, SQL: qlog,
 		Label: "{{.Name}}(" + EnvShort(core.Config.Env) + ")", Help: Help("{{.Name}}", get, list),
 	}
 	if edit {

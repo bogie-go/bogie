@@ -3,6 +3,7 @@
 import (
 	"io"
 	"log/slog"
+	"path/filepath"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -14,6 +15,16 @@ var _ = Describe("Workers", func() {
 	It("builds a bundle", func() {
 		workers, _, _ := jobs.Workers(slog.New(slog.NewTextHandler(io.Discard, nil)))
 		Expect(workers).NotTo(BeNil())
+
+		// The app's own schedules in config/recurring.yml: a typo in any
+		// section fails here, before it fails a deploy. LoadRecurring checks
+		// each job against the kinds Workers just registered, so this stays
+		// beside the one call to Workers.
+		path := filepath.Join("..", "..", "config", "recurring.yml")
+		for _, env := range []string{"development", "test", "production"} {
+			_, err := jobs.LoadRecurring(path, env)
+			Expect(err).NotTo(HaveOccurred(), env)
+		}
 	})
 })
 {{end -}}

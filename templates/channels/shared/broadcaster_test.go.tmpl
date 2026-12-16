@@ -1,0 +1,69 @@
+package channels_test
+
+import (
+	"context"
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"{{.Module}}/app/channels"
+)
+
+var _ = Describe("MemoryBroadcaster", func() {
+	var (
+		ctx         context.Context
+		broadcaster *channels.MemoryBroadcaster
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		broadcaster = channels.NewMemoryBroadcaster()
+	})
+
+	It("delivers to the subscribers of the topic and no other", func() {
+		var lobby, elsewhere []string
+		_, err := broadcaster.Subscribe(ctx, "chat:lobby", func(p []byte) { lobby = append(lobby, string(p)) })
+		Expect(err).NotTo(HaveOccurred())
+		_, err = broadcaster.Subscribe(ctx, "chat:elsewhere", func(p []byte) { elsewhere = append(elsewhere, string(p)) })
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(broadcaster.Publish(ctx, "chat:lobby", []byte("hello"))).To(Succeed())
+		Expect(lobby).To(Equal([]string{"hello"}))
+		Expect(elsewhere).To(BeEmpty())
+	})
+
+	It("stops delivering once unsubscribed, and forgets the subscriber", func() {
+		var got []string
+		unsubscribe, err := broadcaster.Subscribe(ctx, "chat:lobby", func(p []byte) { got = append(got, string(p)) })
+		Expect(err).NotTo(HaveOccurred())
+		Expect(broadcaster.Subscribers("chat:lobby")).To(Equal(1))
+		unsubscribe()
+		unsubscribe()
+		Expect(broadcaster.Subscribers("chat:lobby")).To(Equal(0))
+		Expect(broadcaster.Publish(ctx, "chat:lobby", []byte("hello"))).To(Succeed())
+		Expect(got).To(BeEmpty())
+	})
+
+	Describe("the payload limit", func() {
+		It("accepts a message that fits under MaxPayload with its topic", func() {
+			Expect(broadcaster.Publish(ctx, "chat:lobby", []byte(strings.Repeat("a", channels.MaxPayload-100)))).To(Succeed())
+		})
+
+		It("refuses one that does not, as Postgres would", func() {
+			err := broadcaster.Publish(ctx, "chat:lobby", []byte(strings.Repeat("a", channels.MaxPayload)))
+			Expect(err).To(MatchError(channels.ErrPayloadTooLarge))
+		})
+
+		It("counts binary payloads as the base64 that carries them", func() {
+			binary := make([]byte, channels.MaxPayload*3/4)
+			binary[0] = 0xff
+			Expect(broadcaster.Publish(ctx, "chat:lobby", binary)).To(MatchError(channels.ErrPayloadTooLarge))
+		})
+	})
+
+	It("refuses to publish once closed", func() {
+		Expect(broadcaster.Close()).To(Succeed())
+		Expect(broadcaster.Publish(ctx, "chat:lobby", []byte("hello"))).To(MatchError(channels.ErrClosed))
+	})
+})

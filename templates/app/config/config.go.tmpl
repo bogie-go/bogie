@@ -210,7 +210,7 @@ func defaults(env string) Config {
 func defaultDatabaseURL(env string) string {
 	switch env {
 	case EnvDevelopment, EnvTest:
-		return "postgres://postgres:postgres@localhost:5440/{{.Name}}_" + env + "?sslmode=disable"
+		return "postgres://postgres:postgres@localhost:5440/{{.DBName}}_" + env + "?sslmode=disable"
 	default:
 		return ""
 	}

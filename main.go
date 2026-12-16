@@ -20,13 +20,14 @@ Tasks use a colon (db:migrate); the rest are plain words.
   new NAME                 generate a new service in ./NAME
 
 Inside an app (found by its bogie.toml, from any subdirectory):
-  generate, g GENERATOR    scaffold | model | migration | controller | service | policy | seed | script | job | authentication   (bogie g -h)
+  generate, g GENERATOR    scaffold | model | migration | controller | service | policy | seed | script | job | channel | authentication   (bogie g -h)
   destroy, d GENERATOR     remove what generate made, registration included
   doctor                   markers, pinned tools, layout: all intact?
   model:sync [TABLE]       bring models, queries and store in line with the schema
   app:update               move the app to this Bogie's layout: a three-way merge
   server, s                run it; migrates at boot, reloads on save
   worker                   work the job queue (apps made with --jobs)
+  dev                      server (and worker) together, from Procfile.dev: bin/dev
   routes                   every mounted route, method and path
   console, c               a Go prompt with the app loaded: ctx, s (the store), models
   runner FILE.go           run a Go file against the app: the same names, compiled
@@ -71,7 +72,7 @@ func main() {
 		err = commands.Console(os.Args[2:], os.Stdout)
 	case "runner":
 		err = commands.Runner(os.Args[2:], os.Stdout)
-	case "server", "worker", "routes", "test", "lint", "ci", "migrate", "credentials":
+	case "server", "worker", "dev", "routes", "test", "lint", "ci", "migrate", "credentials":
 		err = commands.Proxy(command, os.Args[2:], os.Stdout)
 	case "db":
 		// `bogie db status` is the space spelling of db:status. The app's

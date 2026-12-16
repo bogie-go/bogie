@@ -206,3 +206,32 @@ func TestInsertSortedPutsAFieldWhereItsTagSorts(t *testing.T) {
 		t.Errorf("auth not first of the groups:\n%s", got)
 	}
 }
+
+// A statement over several lines (an assignment and its error check) goes
+// in as written, and its first line is what makes a second insert a no-op:
+// "if err != nil {" alone must not count as already there.
+// gofmt pads a field to line up with a longer one inserted after it; the
+// padded field is still the same line.
+func TestInsertIsIdempotentOverGofmtPadding(t *testing.T) {
+	src := "package c\n\ntype S struct {\n\tChat       *Chat\n\tLiveScores *LiveScores\n\t// bogie:controllers\n}\n"
+	out, changed, err := Insert([]byte(src), "x.go", "controllers", "Chat *Chat")
+	if err != nil || changed || string(out) != src {
+		t.Errorf("a padded field was inserted again: changed=%v err=%v\n%s", changed, err, out)
+	}
+}
+
+func TestInsertSeveralLinesIsIdempotentByTheFirst(t *testing.T) {
+	src := "package app\n\nfunc f() error {\n\tvar err error\n\tif err != nil {\n\t\treturn err\n\t}\n\t// bogie:wire\n\treturn nil\n}\n"
+	line := "x, err = start()\n\tif err != nil {\n\t\treturn err\n\t}"
+	once, changed, err := Insert([]byte(src), "x.go", "wire", line)
+	if err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	if !strings.Contains(string(once), "\tx, err = start()\n\tif err != nil {\n\t\treturn err\n\t}\n\t// bogie:wire") {
+		t.Errorf("not inserted above the marker:\n%s", once)
+	}
+	twice, changed, err := Insert(once, "x.go", "wire", line)
+	if err != nil || changed || string(twice) != string(once) {
+		t.Errorf("second insert changed the file: changed=%v err=%v\n%s", changed, err, twice)
+	}
+}

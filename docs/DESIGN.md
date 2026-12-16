@@ -59,13 +59,14 @@ Use whatever the Go ecosystem provides. Wire it once. Build only what is missing
 | Query layer | **sqlc** + pgx/v5 | ecosystem |
 | Migrations | **goose**, SQL files | ecosystem |
 | Background jobs | **River** (Postgres, pgx/v5), opt-in via `--jobs` — decided §12.2 | ecosystem |
+| WebSockets | **coder/websocket v1.8.16**, opt-in via `bogie g channel NAME`; a Hub and a `Broadcaster` over **Postgres LISTEN/NOTIFY** in `app/channels`, so every server's clients get every message without Redis — decided 2026-12-12, §12.15 | ecosystem (glue) + a small gap (the hub, the broadcaster) |
 | Credentials | `bogie-go/credentials` | ecosystem (ours) |
 | Deploy | **Kamal 2** | ecosystem |
 | Lint / test | golangci-lint, `go test` | ecosystem |
 | CI | **`bin/ci`**, run locally; `gh signoff` records the green run on the commit | **gap** (a port) |
 | Task runner | `make` | ecosystem |
 | Live reload | **Air**, pinned as a `tool` dep; `bogie server` and `bogie worker` run under it in development only — decided §12.12 | ecosystem |
-| Dev processes (Foreman) | none: two terminals. hivemind on a `Procfile.dev` was built and withdrawn over Ctrl-C orphaning a process — §12.13 | **open** |
+| Dev processes (Foreman) | **goreman**, pinned as a `tool` dep, on a generated `Procfile.dev`; `bin/dev` and `bogie dev`. hivemind was tried first and withdrawn over Ctrl-C orphaning a process — §12.13 | ecosystem |
 | Logging | `log/slog` | stdlib |
 | Tool versions | Go 1.25+ for the tool (what gin v1.12 needs), Go 1.26+ for a generated app (what sqlc v1.31 needs); `tool` directive in `go.mod` | ecosystem |
 | Project generator | **bogie new** | **gap** |
@@ -256,7 +257,7 @@ Commands, v1:
     bogie g policy post                           # authorization: one function per action, deny except the owner
     bogie g scaffold post title:string --policy   # the same, called from the service, 403 on a denial
     bogie d controller posts            # destroy what g created
-    bogie server | worker | test | lint
+    bogie server | worker | dev | test | lint
     bogie db:create | db:drop | db:prepare | db:reset | db:seed | db:status
     bogie db:migrate | db:migrate:status | db:rollback | db:migrate:redo | db:version
     bogie credentials:edit [-e production] | credentials:show
@@ -912,20 +913,61 @@ Extraction, in order:
     with the worker role and River's dependencies for a problem that was
     really "no way back",
     not "the wrong default."
-6b. **Periodic jobs.** `bogie g job daily_digest --every "0 9 * * *"` registers
-    the job as a River `PeriodicJob` on that cron schedule, beside the worker
-    line, above the same `// bogie:jobs` marker. `jobs.Workers` returns the
-    slice and `app/application.go` sets `river.Config.PeriodicJobs`. The
-    schedule is robfig/cron's `ParseStandard` (five fields, `@daily`, or a
-    `CRON_TZ=` prefix), written into the job file as `NamePeriodic` and
-    appended from the registration line. `RunOnStart` is false: a new leader
-    does not enqueue one on election. Without `--every`, `g job` writes the
-    same worker and the same one line as before. `bogie d job` removes the
-    schedule line when it is there. River's periodic-job docs say insertion
-    is performed by the cluster's elected leader, one per database and schema,
-    so several workers do not each enqueue a copy; the schedule is in memory
-    on that leader, and a restart can skip a run. `--pretend` writes nothing,
-    including the cron module and the `--jobs` wiring a first job would add.
+6b. **Periodic jobs, in `config/recurring.yml`.** Decided 2026-12-13 for
+    v1.2.1 (issue #65), superseding the v0.7.0 shape that wrote each schedule
+    into Go. A `--jobs` app keeps its schedules where Rails 8 (Solid Queue)
+    does, in `config/recurring.yml`, keyed by environment:
+
+        production:
+          daily_digest:
+            cron: "0 9 * * *"
+          cleanup_sessions:
+            interval: 15m
+          us_daily_digest:
+            job: daily_digest
+            cron: "CRON_TZ=America/New_York 0 9 * * *"
+            run_on_start: true
+
+    The top-level keys are a closed set, the same three as `config.Env`
+    (development, test, production); anything else (`prod:`, `staging:`)
+    refuses to boot rather than silently never running. Staging is
+    `<APP>_ENV=production`, so it runs `production:`. An entry has exactly
+    one of `cron` (robfig/cron's `ParseStandard`: five fields, `@daily`,
+    or a `CRON_TZ=` prefix) and `interval` (a positive Go duration, as
+    `river.PeriodicInterval`), an optional `job` (the kind to enqueue,
+    default the entry's name) and an optional `run_on_start` (default
+    false: a deploy or a new leader does not enqueue one on election). The
+    entry's name is the periodic job's River `ID`.
+
+    `add[T]` in `app/jobs/jobs.go` records each registered worker's
+    `Kind()`, so every job is schedulable from the file with no per-job
+    code. `jobs.LoadRecurring(path, env)` in `app/jobs/recurring.go`
+    validates every section, not only the running one (an unknown field or
+    environment, an unregistered job, both or neither of cron and interval,
+    a bad cron or duration, malformed YAML), and returns the running
+    environment's periodic jobs; a missing file or section is none.
+    `app/application.go` appends them to the `periodic` that
+    `jobs.Workers` still returns (its three values are part of the 1.x
+    promise and printed in the Bogie Book), so a schedule written in Go
+    keeps working beside the file, and returns any error from
+    `NewApplication`: a bad file refuses to boot, as a bad setting does. The
+    path is `recurring.yml` in `<APP>_CONFIG_DIR` or `config`, as
+    `config.Load` reads, which is `/app/config` in the image.
+    `app/jobs/jobs_test.go`, beside its one call to `Workers`, loads the app's own file in every
+    environment, so a typo under `production:` fails `go test` on a laptop.
+
+    `bogie g job NAME --every CRON` or `--interval DURATION` (exclusive,
+    validated before anything is written) writes the same plain job as
+    without, and appends an entry under `production:` only, as text, so
+    the file's comments survive; development runs a schedule when someone
+    copies it there on purpose. `bogie d job NAME` removes every entry named
+    NAME or with `job: NAME`, in any section, and still removes the
+    `periodic = append(periodic, NamePeriodic())` line an app from before
+    v1.2.1 has. `--pretend` writes nothing, including the `--jobs` wiring a
+    first job would add. River's periodic-job docs say insertion is performed
+    by the cluster's elected leader, one per database and schema, so several
+    workers do not each enqueue a copy; the schedule is in memory on that
+    leader, and a restart can skip a run.
 7. **Later:** regenerate a clean app with the tool and diff it against kchat.
 
 **Done 2026-10-03 (M4).** `bogie new kchat --module=github.com/klangtech/kchat
@@ -1159,9 +1201,44 @@ best metaphor for a scaffold, but a common word), **Ballast**, **Turnout**,
     **Foreman is not adopted**, as issue #11 proposed it: it is a Ruby gem,
     and a fresh clone must need only Go.
 
-13. **`bin/dev` and `Procfile.dev`.** **Tried 2026-10-06 and withdrawn
-    before release: hivemind on a `Procfile.dev`, with `--jobs` only.** The
-    design was right and the implementation worked; it is the shutdown that
+13. **`bin/dev` and `Procfile.dev`.** **Decided 2026-12-12 (issue #63): goreman,
+    pinned as a `tool` dep, on a `Procfile.dev` that every app has; `bin/dev` and
+    `bogie dev` run it.** The direction (Mac) was that Bogie is a generator and
+    should wire a tool that exists rather than write a process runner. An
+    earlier attempt with hivemind (2026-10-06) was withdrawn; its record is kept
+    below because it is why `bin/ci` now stops `bin/dev` repeatedly and looks for
+    what is left.
+
+    **What ships.** `Procfile.dev` in every app (`web: bogie server`, and
+    `worker: bogie worker` with `--jobs`, or when `g job` enables jobs later: the
+    line is appended to the file as it is, once, never merged, since the file is
+    the developer's); `bin/dev` (`exec go tool goreman -f Procfile.dev
+    -rpc-server=false start "$@"`); `bogie dev [FLAGS] [PROCESS...]`, a proxy like
+    `server`, run under the same signal forwarder, that sorts goreman's flags
+    from the process names; `github.com/mattn/goreman v0.3.19` under the `tool`
+    directive (never imported, so never compiled into the binary); `Procfile.dev`
+    in `.dockerignore` (`bin/` was already there); a doctor check for the tool where
+    a `Procfile.dev` is; and `app:update` brings both files and `go get -tool`s
+    goreman into an older app.
+
+    **Two choices made on purpose.** `-rpc-server=false`: goreman otherwise
+    listens on §0.0.0.0:8555` for start and stop commands from anyone on the
+    network, and two apps started together fight over the port; nothing Bogie
+    does uses it. And goreman's habit of setting `PORT` (5000, 5100, ...) in each
+    process is left alone: the app reads `SERVER_ADDR`, not `PORT`.
+
+    **Why it differs from the hivemind attempt.** There the signal was lost
+    inside Air and the binary was orphaned. Goreman also starts each process in
+    a group of its own, but `bogie server` and `bogie worker` forward a stop to
+    the whole group of the Air they run (`runStoppable`), so Air and the binary
+    it built are interrupted together. That was measured rather than assumed:
+    12 of 12 Ctrl-C cycles through a real pty stopped in under a second with
+    nothing left, and `bin/ci` runs five more (SIGINT to the group four times,
+    SIGTERM to `bin/dev` alone once), then `bogie dev`, checking by working
+    directory that no Air, binary or port survives. If that step ever flakes,
+    the rate belongs here.
+
+    **The hivemind attempt, kept.** The design was right and the implementation worked; it is the shutdown that
     does not, and the measurements are here so the next attempt starts from
     them rather than repeating them.
 
@@ -1367,6 +1444,99 @@ best metaphor for a scaffold, but a common word), **Ballast**, **Turnout**,
     - **Scripting.** Piped lines are evaluated in order and their values
       printed (`--echo` makes a transcript); the exit status is 1 when any
       line failed. `bin/ci` uses it.
+    - **The SQL that runs is printed, as in a Rails console** (2026-12-11).
+      The boundary stays: `db/adapter` has `Open(ctx, url, opts ...OpenOption)`
+      and `adapter.WithQueryLog(fn)`, a plain callback `(sql, args, duration,
+      err)` that attaches a pgx `QueryTracer` only when given (without it,
+      the old `pgxpool.New` path, no overhead, so the server and `bogie
+      runner` are unchanged); `app.WithQueryLog` forwards it from `Boot`. The
+      host, which may import pgx, puts its own tracer on the pool behind `q`
+      and `db`. Both feed `SQLLog` (`templates/console/sqllog.go`, stdlib
+      only, copied into the host like `repl.go`): one line per statement on
+      stderr, `  ListPosts (1.2ms)  SELECT ... LIMIT $1  [20]`, whitespace
+      collapsed, sqlc's `-- name:` comment as the label, long strings and blobs
+      cut to 40 characters, a failed statement followed by `  ERROR: ...`,
+      dimmed when the session has color. Start-up is never logged (the switch
+      is turned on after boot). It is on at a terminal and off when piped;
+      `--sql` and `--no-sql` override (both is an error) and `sql`, `sql on`,
+      `sql off` at the prompt toggle it, answered by the loop like `help`. In
+      production (`config.EnvProduction`) the arguments print as `[redacted]`.
+      A v1.1.0 app has no `app.WithQueryLog` and the host is compiled against
+      its `boot.go`, so `bogie console` looks for `func WithQueryLog(` there:
+      absent, the host omits it, says once at an interactive start that
+      `s` is not logged until `bogie app:update`, and still logs `q` and `db`.
+      `app:update` brings `app/boot.go` and `db/adapter/store.go` in by the
+      ordinary 3-way merge (tested against the v1.1.0 files).
+
+### 12.15 WebSocket channels: opt-in, coder/websocket, LISTEN/NOTIFY (2026-12-12, issue #58)
+
+Stage 1 of #58. A channel is a WebSocket endpoint in the app's own `serve`
+process, generated and wired like a controller, and nothing exists until the
+first one is asked for.
+
+- **Opt-in, not a `new` flag.** `bogie new` is unchanged: no
+  `app/channels`, no direct `coder/websocket` requirement (a tool's
+  dependency lists it as indirect in every app, which links nothing). The first
+  `bogie g channel NAME` writes the shared package, runs
+  `go get github.com/coder/websocket@v1.8.16` (then `go mod tidy`, so the
+  requirement is direct), and wires the hub; each later channel is its own two
+  files and three lines. `bogie d channel NAME` takes those back and leaves
+  `app/channels` for the next one, as `app/jobs` stays after the last job.
+  A `--channels` flag on `new` was not added: a template variable for a
+  package most apps never use, and a merge like `--jobs`'s to enable it later,
+  for what plain marker lines do.
+- **The library.** `github.com/coder/websocket` (formerly nhooyr.io/websocket):
+  context-first, maintained, no dependencies of its own, origin checks built
+  in. gorilla/websocket was the alternative; its API predates contexts.
+- **The layout.** `app/channels/`: `channels.go` (`Start`, `Topic`,
+  `Room`), `hub.go`, `broadcaster.go` (the interface, `MaxPayload`, the
+  in-memory `MemoryBroadcaster`), `postgres.go`, their tests, and one
+  `<name>_channel.go` per channel. A channel is a plain `http.Handler`;
+  `routes.go` mounts it with `gin.WrapH`, so Gin still stops at
+  `app/controllers` (rule 5). Topics are `<channel>:<room>`, the room from
+  `?room=` (default `lobby`), at `/ws/<name>`.
+- **Wiring.** Above the existing markers, no new ones: a `Channels *channels.Hub`
+  field and one per channel on the root `Server`, the hub's start (a
+  statement and its error check, inserted as one multi-line wire whose first
+  line makes it idempotent) and each channel's construction above
+  `bogie:wire`, a `r.GET` above `bogie:routes`. `Application.Close` has
+  no marker; `_ = a.Server.Channels.Close()` goes below its first line,
+  which is checked with the markers before anything is written, so a missing
+  anchor is a named error with no partial write. Marker inserts now compare
+  word by word, since gofmt pads a field once a longer one joins it.
+- **Across servers, without Redis.** `PostgresBroadcaster` LISTENs on one
+  dedicated `pgx.Conn` per process (application_name `bogie-channels`),
+  opened from the database URL, never a slot of the store's pool, and
+  publishes with `pg_notify` on a two-connection pool of its own. Every topic
+  shares one Postgres channel, `bogie_channels`; the topic travels in a JSON
+  envelope with the payload (text as is, anything not UTF-8 base64). A dropped
+  LISTEN connection is reopened with backoff (100 ms doubling to 5 s) and
+  LISTENs again; NOTIFY is not stored, so what is published mid-reconnect is
+  lost to that server, which the generated comments say. Postgres refuses a
+  NOTIFY payload of 8000 bytes; `MaxPayload` is 7,500 bytes of envelope, and
+  `Publish` returns `ErrPayloadTooLarge` above it without a round trip. The hub
+  sets the WebSocket read limit to the same number. Swapping to Redis or NATS
+  is one file with the three-method interface and one line in `Start`.
+- **The hub.** Subscribes each connection before it counts it, writes from one
+  goroutine per connection with a 10 s write timeout, and disconnects a client
+  more than 32 messages behind (StatusPolicyViolation, "too slow") rather than
+  holding up the others. It lifts the server's read and write deadlines before
+  the upgrade (`http.ResponseController`), which would otherwise cut a
+  connection after 30 s. `Close` sends StatusGoingAway to every connection,
+  waits up to 10 s, then closes the broadcaster; Serve answers 503 from then
+  on. Same-origin by default, `WithOrigins` for others, any origin in
+  development only (`AllowAnyOrigin(cfg.Env == config.EnvDevelopment)`).
+- **Tested** in the generated app's own suite (Ginkgo, `app/channels`): the
+  hub's fan-out, cleanup, size limit, close, origins and deadlines over a
+  `MemoryBroadcaster`; and, labelled `postgres`, two
+  `PostgresBroadcaster`s with a hub and an HTTP server each on the test
+  database, a client on each, plus a reconnect after
+  `pg_terminate_backend`. bin/ci runs those, and also builds the app once,
+  serves it twice on two ports, and has a client on each prove a message
+  crosses between the two processes.
+- **Stage 2, not here:** an Action Cable / Turbo Streams adapter at `/cable`
+  (welcome, ping, subscribe and message frames, `signed_stream_name`
+  verification, Rails' `action_cable` NOTIFY channel), as its own PR.
 
 ---
 

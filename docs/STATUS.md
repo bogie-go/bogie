@@ -1,7 +1,7 @@
 # Status
 
 Where Bogie stands, for whoever picks it up next, on whatever machine. Updated
-2026-12-10, after v1.0.0 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
+2026-12-13, after v1.2.1 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
 state.
 
 ## Milestones
@@ -18,24 +18,38 @@ state.
 | `model:sync` and `:null`: follow a hand-written migration into the model, queries, store and factory | **done** 2026-10-29, v0.6.0 (2026-10-30), fixed in v0.6.1; DESIGN §5b |
 | Authorization, status and schedules: `g policy`, `g scaffold --policy`, the token `role` claim and `MintFor`, `db:status`, `g job --every` | **done**, v0.7.0 (2026-11-13) |
 | v1.0.0: the first stable release and the 1.x compatibility promise | **v1.0.0 tagged 2026-11-14**: #41, #42 and #43 merged 2026-11-13; release notes in `docs/release-notes/v1.0.0.md` |
-| `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, PR #49; release v1.1.0 prepared, tag not cut yet, notes in `docs/release-notes/v1.1.0.md`; DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
+| WebSocket channels: `bogie g channel` / `d channel`, a Hub and a Postgres LISTEN/NOTIFY `Broadcaster` (#58 Stage 1) | **done** 2026-12-12 (#62), **v1.2.0 tagged 2026-12-12**, notes in `docs/release-notes/v1.2.0.md`; DESIGN §12.15. Stage 2 (Action Cable / Turbo Streams at `/cable`) is next |
+| Recurring jobs in Rails 8-style `config/recurring.yml`, environment-keyed (issue #65) | **done** 2026-12-13 (#66), **v1.2.1 tagged 2026-12-13**, notes in `docs/release-notes/v1.2.1.md`; DESIGN §6b |
+| `bin/dev`, `Procfile.dev` and `bogie dev` on goreman (issue #63) | **done** 2026-12-12 (#64), **v1.2.0 tagged 2026-12-12**; DESIGN §12.13 |
+| `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, PR #49; **v1.1.0 tagged 2026-12-11**, notes in `docs/release-notes/v1.1.0.md`; SQL query logging in the console is v1.1.1 (2026-12-11, #55, notes in `docs/release-notes/v1.1.1.md`); DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
 
 ## What works today
 
 Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
 `@main` for main, `go install .` from a clone. First release: v0.1.0,
-2026-10-03; latest: v1.0.0, 2026-11-14.
+2026-10-03; latest: v1.2.1, 2026-12-13.
 
     bogie new NAME [--module=PATH] [--id=bigint|uuid] [--jobs]
+                                                 NAME: lowercase letters, digits,
+                                                 _ and -, starting with a letter
+                                                 (hyphens become _ in env vars and
+                                                 database names)
                                                  an empty service: it
                                                  builds, migrates, reads its credentials,
                                                  serves /healthz and passes its own bin/ci
+    bogie dev | bin/dev                          server and worker (--jobs) together from
+                                                 Procfile.dev, with goreman (go tool, pinned
+                                                 in the app's go.mod, development only);
+                                                 Ctrl-C stops them all; bogie dev web starts one
     bogie s | server, t | test, lint, ci, worker
                                                  server and worker rebuild and restart
                                                  on save in development (Air, .air.toml);
                                                  production runs the compiled binary
-    bogie c | console [--echo]                   a Go prompt on yaegi v0.16.3 with ctx, s
-                                                 (the store), models, q, db loaded; piped
+    bogie c | console [--echo] [--sql|--no-sql]  a Go prompt on yaegi v0.16.3 with ctx, s
+                                                 (the store), models, q, db loaded; the
+                                                 SQL that runs is printed to stderr at a
+                                                 terminal (--sql piped, sql off at the
+                                                 prompt, args redacted in production); piped
                                                  lines run as a script (exit 1 if one
                                                  failed). At a terminal: history, emacs
                                                  keys, colors. Dev-only host in .bogie/console
@@ -74,10 +88,11 @@ Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
                                                       --jobs had been passed
                                                       to new), merged in the
                                                       same way as app:update
-    bogie g job daily_digest --every "0 9 * * *"      the same, and a River
-                                                      periodic job on that cron
-                                                      schedule (RunOnStart off);
-                                                      bogie d job removes it
+    bogie g job daily_digest --every "0 9 * * *"      the same, scheduled under
+    bogie g job cleanup_sessions --interval 15m       production: in
+                                                      config/recurring.yml
+                                                      (RunOnStart off); bogie d
+                                                      job removes the entry
     bogie g policy post                           app/policies/post_policy.go: CanIndex,
                                                       CanShow, CanCreate, CanUpdate, CanDestroy
                                                       over an actor and *models.Post, a table
@@ -97,6 +112,13 @@ Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
                                                       flat top-level key. Top-level entries are kept
                                                       alphabetical, a group's own keys as typed.
                                                       smtp.address is SMTP_ADDRESS (no app prefix)
+    bogie g channel chat                              app/channels/chat_channel.go, a WebSocket
+                                                      endpoint at /ws/chat?room=..., registered;
+                                                      the first channel adds app/channels (a Hub,
+                                                      a Broadcaster over Postgres LISTEN/NOTIFY so
+                                                      every server's clients get each message, an
+                                                      in-memory one for tests) and
+                                                      coder/websocket; d channel keeps app/channels
     bogie g seed demo_posts                           db/seeds/demo_posts.go, registered above
                                                       // bogie:seeds; db seed re-runs every seed,
                                                       so each one is written to run twice safely
@@ -145,9 +167,59 @@ v0.7.0, which `app:update` does not move onto `MintFor`, `Claims.Role` or
 breaks it waits for 2.0. The bogie-go.com version-bump PR merges after the
 tag exists.
 
+## v1.2.1
+
+Tagged 2026-12-13; the notes are `docs/release-notes/v1.2.1.md`. One change
+since v1.2.0, for apps with jobs (#66, issue #65): recurring job schedules
+move out of Go and into `config/recurring.yml`, keyed by `development`,
+`test` and `production` as Rails 8's Solid Queue file is, so a `production:`
+job never fires in development. `jobs.LoadRecurring` checks every section at
+boot and refuses to start on a bad entry, and `app/jobs/jobs_test.go` checks
+the app's own file in all three environments. `bogie g job NAME --every "..."`
+and the new `--interval 15m` write a plain job plus an entry under
+`production:`; `bogie d job` removes the entries. A schedule an older Bogie
+wrote in Go keeps working, and `jobs.Workers` keeps its three return values.
+`app:update` brings the file and its loader into older apps with jobs. The
+Bogie Book still works as written; `book.html` stays `v1.2.x`. The 1.x
+compatibility promise holds.
+
+## v1.2.0
+
+Tagged 2026-12-12; the notes are `docs/release-notes/v1.2.0.md`. Two changes
+since v1.1.2, both opt-in or development-only. WebSocket channels (#62, issue
+#58 Stage 1): `bogie g channel NAME` / `d channel NAME`, coder/websocket at
+`/ws/<name>?room=...`, and `app/channels` with a Hub and a Postgres
+LISTEN/NOTIFY `Broadcaster` (an in-memory one for tests); `bogie new` is
+unchanged. And `bin/dev` (#64, issue #63): a `Procfile.dev` and an executable
+`bin/dev` in every new app, `bogie dev` as the proxy, running `go tool goreman`
+v0.3.19 with `-rpc-server=false`; `app:update` brings both files and the tool
+into older apps. The Bogie Book still works as written; `book.html`'s note
+moves to `v1.2.x`. The 1.x compatibility promise holds.
+
+## v1.1.2
+
+Tagged 2026-12-12; the notes are `docs/release-notes/v1.1.2.md`. One change
+since v1.1.1: `bogie new` accepts hyphens in an app's name (`bogie new
+my-app`, as `rails new my-app` does). The name stays as typed for the
+directory, module, binary, image and service; the environment variable prefix
+(`MY_APP_ENV`) and the Postgres database names (`my_app_development`) take it
+with underscores (`scaffold.EnvPrefix`, `scaffold.DBName`, `Vars.DBName`). A
+name without a hyphen generates byte for byte what v1.1.1 did, so no existing
+app and nothing in the Bogie Book changes. `bin/ci` gains a hyphenated-app
+step. The 1.x compatibility promise holds.
+
+## v1.1.1
+
+Tagged 2026-12-11; the notes are `docs/release-notes/v1.1.1.md`. One change
+since v1.1.0: `bogie console` prints the SQL each query runs (#55), like a
+Rails console. It is on at a terminal and off when piped (`--sql`, `--no-sql`,
+`sql on|off` at the prompt), and arguments are redacted in production. An app
+from v1.1.0 runs `bogie app:update` to have the store (`s`) logged too; `q`
+and `db` are logged regardless. The 1.x compatibility promise holds.
+
 ## v1.1.0
 
-Prepared, not tagged yet; the notes are `docs/release-notes/v1.1.0.md`. What
+Tagged 2026-12-11; the notes are `docs/release-notes/v1.1.0.md`. What
 it adds since v1.0.1: `bogie console` (`bogie c`), `bogie runner`, `bogie g
 script` and `d script`, and `app/boot.go`, the start-up the server, the runner
 and the console share (#49, issue #48); #50 only fixes the repository's own
@@ -248,8 +320,8 @@ pushing; on a clean tree a green run signs off the commit.
   `bogie-go/bogie-go.com` repo, `main` at the root, plain HTML, DNS at
   GoDaddy. Edit `index.html` there and push. In M5 it gets a `go-import`
   meta tag so `bogie-go.com/bogie` can be the vanity import path.
-- **Console and runner (#48), built 2026-12-10; release v1.1.0 prepared (notes in
-  `docs/release-notes/v1.1.0.md`), tag not cut yet.** What to
+- **Console and runner (#48), built 2026-12-10; v1.1.0 tagged 2026-12-11 (notes in
+  `docs/release-notes/v1.1.0.md`), v1.1.1 adds SQL logging.** What to
   watch: yaegi v0.16.3 is a Go 1.21-era interpreter and the gap widens with
   each Go release (`help` and the error hints send people to `bogie
   runner`); swap it behind `Evaluator` when yaegi v2 or ixgo can import the
@@ -260,7 +332,14 @@ pushing; on a clean tree a green run signs off the commit.
   pins in `internal/commands/console.go`); the app's own `go.mod` has neither.
   reeflective asks the terminal for the cursor position as it draws, so a
   terminal that does not answer it would hang the prompt; piped, `TERM=dumb`
-  and non-TTY runs never use it. `bin/ci` has a "console, runner" step
+  and non-TTY runs never use it. **SQL logging (2026-12-11, #55, v1.1.1, DESIGN
+  §12.14):** `adapter.WithQueryLog` and
+  `app.WithQueryLog` in the app, `templates/console/sqllog.go` in the host;
+  needs `bogie app:update` in a v1.1.0 app for `s` to be logged (q and db
+  are logged regardless, and the console says so once). Checked against a
+  real Postgres, piped and in a pty with TERM=dumb; the colored line editor
+  was not driven from a pty (reeflective waits for a cursor-position reply),
+  so the dimmed output is covered by unit tests only. `bin/ci` has a "console, runner" step
   (including a pseudo-terminal session when python3 exists); like the
   live-reload step it needs the app's Postgres. An "Old apps" step makes a
   v1.0.0 app and an a160fb9 app with `go run bogie@VERSION new` (module proxy,
@@ -278,11 +357,12 @@ pushing; on a clean tree a green run signs off the commit.
   (nothing listening, credentials refused, database not created) and what to
   run, keeping the original error. `app/services/database.Hint`, applied in
   `NewApplication` and in the `db`/`migrate` subcommands.
-- **`bin/dev`**: built with hivemind on a `Procfile.dev`, then withdrawn
-  before release because Ctrl-C orphans a process roughly one time in eight
-  and it then holds the port. DESIGN.md §12.13 has the failure rates, why
-  `bogie server` is unaffected, the `exec` dead end, and the one idea worth
-  trying next. Worth another pass with `bin/setup`.
+- **`bin/dev`**: built with hivemind on a `Procfile.dev` and withdrawn
+  (2026-10-06) because Ctrl-C orphaned a process about one time in eight; built
+  again 2026-12-12 (issue #63) on goreman, a `go tool` like Air, with `bogie dev`
+  as its proxy. DESIGN.md §12.13 has both, and what `bin/ci` now checks: it stops
+  `bin/dev` five times and `bogie dev` once and looks for anything left. If
+  that step ever fails once in a while, it is the old problem back.
 - `bin/ci` on macOS: the live-reload step uses GNU `sed -i` and `setsid`.
   BSD sed and a missing `setsid` fail that step, so put GNU sed and a
   `setsid` on PATH before running it on a Mac.

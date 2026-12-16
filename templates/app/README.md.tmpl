@@ -25,8 +25,16 @@ embedded in the binary and applied at boot. `.air.toml` holds the settings;
 delete it, or run `make server`, for a single boot with no watcher. Nothing
 reloads outside development: production runs the compiled binary.{{if .Jobs}}
 
-The worker runs beside it, in its own terminal and with the same reload:
-`bogie worker`.{{end}}
+The worker runs beside it, with the same reload: `bogie worker`, or both at
+once with `bin/dev` (below). It also enqueues the recurring jobs in
+`config/recurring.yml` for the running environment, as Rails 8 does; see
+AGENTS.md.{{end}}
+
+`bin/dev` (or `bogie dev`) starts everything in `Procfile.dev`: `web: bogie server`{{if .Jobs}}, `worker: bogie worker`{{end}}.
+Each line is a process, prefixed with its name in the output, and Ctrl-C stops
+them all. Add your own lines (a CSS watcher, a tunnel); `bin/dev web` starts only
+that one. It runs `go tool goreman`, pinned in `go.mod` like Air, so there is
+nothing to install; it is development only and the image does not carry it.
 
 ## Console
 
@@ -37,6 +45,10 @@ database:
 
     > post, err := s.CreatePost(ctx, models.Post{Title: "Hi"})
     > s.ListPosts(ctx, 20)
+
+At a terminal each query's SQL is printed as it runs, with its time and
+arguments (`ListPosts (1.2ms)  SELECT ... LIMIT $1  [20]`). `bogie console
+--no-sql` starts without it; `sql off` and `sql on` switch it at the prompt.
 
 The interpreter (yaegi) lacks inferred generic calls and most of `slices` and
 `maps`; for real Go with the same names, write a script and run it:
@@ -50,14 +62,14 @@ gitignored and not part of the image.
 Point development at yours (the role needs `CREATEDB`), or set `database.url`
 with `bogie credentials:edit` instead of exporting it:
 
-    export DATABASE_URL='postgres://USER:PASSWORD@localhost:5432/{{.Name}}_development?sslmode=disable'
+    export DATABASE_URL='postgres://USER:PASSWORD@localhost:5432/{{.DBName}}_development?sslmode=disable'
     bogie db:prepare
     bogie s
 
 Tests never read the credentials or DATABASE_URL; they take their
 own URL:
 
-    export {{.EnvPrefix}}_TEST_DATABASE_URL='postgres://USER:PASSWORD@localhost:5432/{{.Name}}_test?sslmode=disable'
+    export {{.EnvPrefix}}_TEST_DATABASE_URL='postgres://USER:PASSWORD@localhost:5432/{{.DBName}}_test?sslmode=disable'
     {{.EnvPrefix}}_ENV=test bogie db:prepare
     bogie test
 

@@ -1,0 +1,10 @@
+# Procfile.dev: what bin/dev (bogie dev) runs in development, one process a line.
+#
+#   bin/dev          start every line below together, prefixed and colored
+#   bin/dev web      start only the named ones
+#
+# The format is name: command. Add your own (a CSS watcher, a tunnel); each
+# line is run by sh, from the app's directory. Development only: the image
+# never carries this file, and production runs the binary with its roles.
+web: bogie server{{if .Jobs}}
+worker: bogie worker{{end}}

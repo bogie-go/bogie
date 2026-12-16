@@ -110,7 +110,16 @@ type auth struct {
 	scheme       IDScheme
 }
 
-func (a auth) header() string { return "X-" + Camel(a.name) + "-Secret" }
+// header is X-<Name>-Secret. A hyphen in the app's name stays a header word
+// separator, so bogie-console-demo is X-Bogie-Console-Demo-Secret, and a name
+// without one is unchanged: blog_api is X-BlogApi-Secret.
+func (a auth) header() string {
+	words := strings.Split(a.name, "-")
+	for i, w := range words {
+		words[i] = Camel(w)
+	}
+	return "X-" + strings.Join(words, "-") + "-Secret"
+}
 
 func (a auth) secret() ([]File, []Wire, error) {
 	setting, _ := AuthenticationSetting("secret")
