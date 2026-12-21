@@ -1,0 +1,48 @@
+package adapter
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"{{.Module}}/config"
+)
+
+// Ping does not go through pgx's QueryTracer, so this runs a real statement
+// on the observed pool.
+func TestWithQueryObserverReportsTheStatementContext(t *testing.T) {
+	t.Setenv(config.EnvVar, config.EnvTest)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type ctxKey struct{}
+	ctx := context.WithValue(context.Background(), ctxKey{}, "observed")
+
+	var got context.Context
+	var sqls []string
+	store, err := Open(ctx, cfg.Database.URL, WithQueryObserver(
+		func(ctx context.Context, sql string, args []any, d time.Duration, err error) {
+			got = ctx
+			sqls = append(sqls, sql)
+		},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.pool.Exec(ctx, "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(sqls) == 0 {
+		t.Fatal("WithQueryObserver was not called")
+	}
+	if sqls[len(sqls)-1] != "SELECT 1" {
+		t.Fatalf("sql = %q, want SELECT 1", sqls[len(sqls)-1])
+	}
+	if got == nil || got.Value(ctxKey{}) != "observed" {
+		t.Fatalf("observer context = %v, want the query's context", got)
+	}
+}

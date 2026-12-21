@@ -182,6 +182,11 @@ func Update(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("app:update: %w", err)
 	}
+	// Recipe slots (bogie:boot, bogie:middleware, bogie:close): the merge
+	// brings them into an untouched file; a Close() that already starts with
+	// the channels hub close needs both kept, and a file the merge left
+	// without a slot still has to gain one before doctor runs.
+	results = applyRecipeSlots(results, ours)
 
 	write := !*pretend && baseErr == nil
 	warnStale := func() { warnRetired(out, results, ours, base, settings.Version, current) }
@@ -191,7 +196,7 @@ func Update(args []string, out io.Writer) error {
 		if r.op == opConflict {
 			conflicts++
 			if r.path == "app/application.go" {
-				say("%12s  app/application.go: NewApplication starts with `core, err := Boot(ctx, os.Stderr)` (see app/boot.go), which `bogie console` and `bogie runner` share; resolve the markers to that\n", "hint")
+				say("%12s  app/application.go: NewApplication starts with bootOpts and `core, err := Boot(ctx, os.Stderr, bootOpts...)` (see app/boot.go), which `bogie console` and `bogie runner` share; resolve the markers to that\n", "hint")
 			}
 		}
 		if !write || r.content == nil {

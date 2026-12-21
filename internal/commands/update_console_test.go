@@ -334,6 +334,9 @@ func TestAppUpdateBringsQueryLogToAV110App(t *testing.T) {
 			if strings.Contains(string(r.content), "<<<<<<<") || !strings.Contains(string(r.content), "func WithQueryLog(") {
 				t.Errorf("edited=%v %s: not merged cleanly with WithQueryLog:\n%s", edited, path, r.content)
 			}
+			if !strings.Contains(string(r.content), "func WithQueryObserver(") {
+				t.Errorf("edited=%v %s: not merged cleanly with WithQueryObserver:\n%s", edited, path, r.content)
+			}
 		}
 		if edited && (!strings.Contains(string(got["db/adapter/store.go"].content), "func (s *Store) Mine()") ||
 			!strings.Contains(string(got["app/boot.go"].content), "(my wording)")) {

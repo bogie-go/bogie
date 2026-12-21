@@ -38,7 +38,10 @@ type Application struct {
 // needs: the job queue and the controllers. It returns an error rather than
 // exiting: only main decides to stop the process.
 func NewApplication(ctx context.Context) (*Application, error) {
-	core, err := Boot(ctx, os.Stderr)
+	// Recipes append BootOptions here, before Boot opens the database pool.
+	var bootOpts []BootOption
+	// bogie:boot
+	core, err := Boot(ctx, os.Stderr, bootOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +120,8 @@ func (a *Application) StartWorker(ctx context.Context) error {
 
 {{end}}// Close releases connections.
 func (a *Application) Close() {
+	// Recipe cleanup on shutdown, before the store closes.
+	// bogie:close
 	if a.Store != nil {
 		a.Store.Close()
 	}

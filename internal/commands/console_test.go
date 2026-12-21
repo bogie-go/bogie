@@ -209,10 +209,14 @@ func TestBootTakesALoggerOption(t *testing.T) {
 	if !strings.Contains(string(src), "func WithLogger(") || !strings.Contains(string(src), "opts ...BootOption") {
 		t.Error("app.Boot has no logger option")
 	}
-	// The server's call is untouched: the configuration summary, the default logger.
+	// The server still prints the configuration summary and uses the default
+	// logger; recipes append BootOptions through bootOpts above bogie:boot.
 	app, _ := templates.App.ReadFile("app/app/application.go.tmpl")
-	if !strings.Contains(string(app), "Boot(ctx, os.Stderr)") {
+	if !strings.Contains(string(app), "Boot(ctx, os.Stderr, bootOpts...)") {
 		t.Error("the server no longer boots with the configuration summary")
+	}
+	if !strings.Contains(string(app), "// bogie:boot") {
+		t.Error("the server has no bogie:boot slot for recipe BootOptions")
 	}
 }
 
@@ -260,6 +264,25 @@ func TestBootHasQueryLogDetection(t *testing.T) {
 	}
 	if !bootHasQueryLog(cur) {
 		t.Error("the current boot.go template has no WithQueryLog")
+	}
+}
+
+func TestBootHasQueryObserver(t *testing.T) {
+	cur, err := templates.App.ReadFile("app/app/boot.go.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "func WithQueryObserver(fn func(ctx context.Context, sql string, args []any, d time.Duration, err error)) BootOption"
+	if !strings.Contains(string(cur), want) {
+		t.Errorf("boot.go.tmpl lacks %q", want)
+	}
+	store, err := templates.App.ReadFile("app/db/adapter/store.go.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapterWant := "func WithQueryObserver(fn func(ctx context.Context, sql string, args []any, d time.Duration, err error)) OpenOption"
+	if !strings.Contains(string(store), adapterWant) {
+		t.Errorf("store.go.tmpl lacks %q", adapterWant)
 	}
 }
 

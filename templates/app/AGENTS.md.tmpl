@@ -722,8 +722,11 @@ Describe("POST /sessions", func() {
 
 ### When something is off
 
-- `bogie doctor`: every marker exactly once, every controller constructed
-  and mounted, tools pinned, layout files present.
+- `bogie doctor`: every marker exactly once (`bogie:boot`, `bogie:wire`,
+  `bogie:close` in `app/application.go`, `bogie:middleware` and
+  `bogie:routes` in `app/controllers/routes.go`, and the rest), every
+  controller constructed and mounted, tools pinned, layout files present.
+  Never delete a marker.
 - `make sqlc` after any change to `db/queries` or `db/migrate`; a stale
   `*.sql.go` fails `bin/ci`.
 - A migration that will not roll back: `bogie db:rollback` runs the Down

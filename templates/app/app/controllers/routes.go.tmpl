@@ -20,6 +20,9 @@ func (s *Server) SetupRoutes() {
 		middlewares.Logger(s.Log),
 	)
 
+	// Recipe middleware, after the core middleware and before controller routes.
+	// bogie:middleware
+
 	// Unauthenticated, no side effects: what a load balancer polls.
 	r.GET("/healthz", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
 
