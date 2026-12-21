@@ -785,16 +785,34 @@ Each insert is wrapped in `// bogie:recipe:<name>:start` …
 `// bogie:recipe:<name>:end` directly above its slot (`bogie:boot`,
 `bogie:wire`, `bogie:middleware`, `bogie:close`, `bogie:controllers`,
 `bogie:commands`, and the rest). Imports are added and the file is run
-through goimports and gofmt. Installed recipes are recorded in
-`bogie.recipes.yaml` beside `bogie.toml`: name, source, resolved ref,
-packages, files with SHA-256 hashes, inserts, and migrations.
+through goimports and gofmt.
 
-`remove` strips the fences, deletes unmodified files (an edited file stays
-unless `--force`), leaves `db/migrate` with a note, drops any local
-`replace` the install added, and runs `go mod tidy`. `update` refreshes
-packages, replaces unmodified fences (or merges and warns), three-way
-merges template files the way `app:update` does, and copies only
-migrations not already recorded.
+**Hybrid wiring (POC).** Slots stay the way a recipe stacks Go into the
+high-traffic files. A `patches:` list is the other half: each entry names
+an app file and a unified-diff template (`text/template`, so `--var` and
+`.Module` work). The target needs no `bogie:` marker, which is how a
+domain recipe adds a field to `config/config.go` or a line to
+`.env.example`. `add` renders the stock Bogie template for that file as
+Base (or the current file, when Bogie never generated it), applies the
+diff to Base to make Theirs, and three-way merges Base / Ours / Theirs
+with the same `git merge-file` `app:update` uses. A clean merge is
+written and gofmt'd; a conflict leaves markers and never drops the
+user's edits. `update` re-merges the new patch; `remove` reverse-merges
+Theirs back to Base and, if the user edited the patched lines, warns and
+leaves the file unless `--force`. Schema stays 1; `patches:` is optional;
+there are still no shell hooks.
+
+Installed recipes are recorded in
+`bogie.recipes.yaml` beside `bogie.toml`: name, source, resolved ref,
+packages, files with SHA-256 hashes, inserts, patches (target, rendered
+diff, Base), and migrations.
+
+`remove` strips the fences, reverse-merges patches, deletes unmodified
+files (an edited file stays unless `--force`), leaves `db/migrate` with a
+note, drops any local `replace` the install added, and runs `go mod tidy`.
+`update` refreshes packages, replaces unmodified fences (or merges and
+warns), three-way merges template files and patches the way `app:update`
+does, and copies only migrations not already recorded.
 
 A local recipe whose `go.mod` module path matches a `packages:` entry is
 wired with `go mod edit -replace`, so an untagged tree can be installed

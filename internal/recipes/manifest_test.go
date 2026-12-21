@@ -75,6 +75,28 @@ func TestParseManifestRejectsHooksAndBadSchema(t *testing.T) {
 	}
 }
 
+func TestParseManifestPatches(t *testing.T) {
+	src := `
+schema: 1
+name: stripe
+patches:
+  - file: config/config.go
+    src: recipe/patches/config.go.patch
+  - file: .env.example
+    src: recipe/patches/env.example.patch
+`
+	m, err := ParseManifestBytes([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Patches) != 2 || m.Patches[0].File != "config/config.go" {
+		t.Fatalf("patches: %+v", m.Patches)
+	}
+	if _, err := ParseManifestBytes([]byte("schema: 1\nname: stripe\npatches:\n  - file: ../secret\n    src: recipe/p.patch\n")); err == nil {
+		t.Fatal("escaping patch file should fail")
+	}
+}
+
 func TestParseVarsAndMigrations(t *testing.T) {
 	src := `
 schema: 1

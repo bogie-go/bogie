@@ -2,11 +2,9 @@ package recipes
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"text/template"
@@ -76,6 +74,12 @@ func Info(spec string, out io.Writer) error {
 			say("    %s above // %s\n", ins.File, SlotMarker(ins.Slot))
 		}
 	}
+	if len(m.Patches) > 0 {
+		say("  patches\n")
+		for _, p := range m.Patches {
+			say("    %s <- %s\n", p.File, p.Src)
+		}
+	}
 	if len(m.Migrations) > 0 {
 		say("  migrations\n")
 		for _, mig := range m.Migrations {
@@ -135,6 +139,11 @@ func Add(spec string, opts Options) error {
 	if err := checkSlots(opts.Root, r.Manifest); err != nil {
 		return err
 	}
+	patches, err := planPatches(opts, r, vars, nil)
+	if err != nil {
+		return err
+	}
+	plan.patches = patches
 	if _, err := applyPackages(opts.Root, r.Dir, r.Manifest.Packages, r.Local, opts.Out, opts.Pretend, opts.say); err != nil {
 		return err
 	}
@@ -191,6 +200,9 @@ func Remove(name string, opts Options) error {
 		if err := os.WriteFile(path, formatted, 0o644); err != nil {
 			return err
 		}
+	}
+	if err := reversePatchesOnRemove(opts, inst); err != nil {
+		return err
 	}
 	for _, f := range inst.Files {
 		path := filepath.Join(opts.Root, filepath.FromSlash(f.Path))
@@ -307,6 +319,15 @@ func Update(spec string, opts Options) error {
 	if err != nil {
 		return err
 	}
+	nextPatches, err := planPatches(opts, r, vars, inst.Patches)
+	if err != nil {
+		return err
+	}
+	plan.patches = nextPatches
+	recordedPatches, patchConflicts, err := applyPatchesOnUpdate(opts, inst, nextPatches)
+	if err != nil {
+		return err
+	}
 	recordedFiles := map[string]InstalledFile{}
 	for _, f := range inst.Files {
 		recordedFiles[f.Path] = f
@@ -410,15 +431,19 @@ func Update(spec string, opts Options) error {
 		return err
 	}
 	if opts.Pretend {
-		return nil
+		return patchConflictError(patchConflicts)
 	}
 	installed, err := snapshot(opts.Root, r, vars, replaces, plan)
 	if err != nil {
 		return err
 	}
 	installed.Migrations = migrations
+	installed.Patches = recordedPatches
 	state.Recipes[idx] = installed
-	return SaveState(opts.Root, state)
+	if err := SaveState(opts.Root, state); err != nil {
+		return err
+	}
+	return patchConflictError(patchConflicts)
 }
 
 type plannedFile struct {
@@ -434,6 +459,7 @@ type plannedMig struct {
 type plan struct {
 	files      []plannedFile
 	inserts    []Insert
+	patches    []plannedPatch
 	migrations []plannedMig
 	vars       map[string]string
 	recipe     *Resolved
@@ -532,6 +558,10 @@ func writePlan(opts Options, p plan, updating bool) error {
 			return err
 		}
 	}
+	patchConflicts, err := applyPatchesOnAdd(opts, p.patches)
+	if err != nil {
+		return err
+	}
 	for _, m := range p.migrations {
 		path := filepath.Join(opts.Root, filepath.FromSlash(m.dest))
 		existing, err := os.ReadFile(path)
@@ -558,7 +588,11 @@ func writePlan(opts Options, p plan, updating bool) error {
 	}
 	if opts.Pretend {
 		opts.say("%12s  %s\n", "would", StateFile)
-		return nil
+		return patchConflictError(patchConflicts)
+	}
+	if patchConflicts > 0 {
+		opts.say("\n%d file(s) have conflict markers; resolve them, then run bogie recipe add again after the tree is clean, or edit the markers by hand.\n", patchConflicts)
+		return patchConflictError(patchConflicts)
 	}
 	replaces := localReplaces(r.Dir, r.Manifest.Packages)
 	if !r.Local {
@@ -607,6 +641,9 @@ func snapshot(root string, r *Resolved, vars map[string]string, replaces []strin
 			sum = Hash([]byte(strings.TrimSpace(bodies[i])))
 		}
 		inst.Inserts = append(inst.Inserts, InstalledInsert{File: ins.File, Slot: SlotMarker(ins.Slot), SHA256: sum})
+	}
+	for _, ptc := range p.patches {
+		inst.Patches = append(inst.Patches, ptc.recorded())
 	}
 	for _, m := range p.migrations {
 		inst.Migrations = append(inst.Migrations, m.dest)
@@ -695,34 +732,7 @@ func renderTemplate(name string, src []byte, data renderVars) ([]byte, error) {
 }
 
 func mergeText(ours, base, theirs []byte) ([]byte, bool, error) {
-	if base == nil {
-		base = []byte{}
-	}
-	dir, err := os.MkdirTemp("", "bogie-recipe-merge-")
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	paths := []string{filepath.Join(dir, "ours"), filepath.Join(dir, "base"), filepath.Join(dir, "theirs")}
-	for i, content := range [][]byte{ours, base, theirs} {
-		if err := os.WriteFile(paths[i], content, 0o644); err != nil {
-			return nil, false, err
-		}
-	}
-	cmd := exec.Command("git", "merge-file", "-p", "-L", "yours", "-L", "recipe old", "-L", "recipe new", paths[0], paths[1], paths[2])
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err = cmd.Run()
-	var exitErr *exec.ExitError
-	switch {
-	case err == nil:
-		return stdout.Bytes(), false, nil
-	case errors.As(err, &exitErr) && exitErr.ExitCode() > 0:
-		return stdout.Bytes(), true, nil
-	default:
-		return nil, false, fmt.Errorf("git merge-file: %v: %s", err, strings.TrimSpace(stderr.String()))
-	}
+	return merge3(ours, base, theirs, "yours", "recipe old", "recipe new")
 }
 
 func renderOld(opts Options, inst Installed) (map[string][]byte, map[string][]Insert, error) {

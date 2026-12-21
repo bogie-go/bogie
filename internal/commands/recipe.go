@@ -14,15 +14,16 @@ const recipeUsage = `Usage: bogie recipe <command> [arguments]
        bogie r ...
 
 Declarative third-party recipes: a bogie-recipe.yaml plus template files,
-wired into this app with fenced inserts. No install scripts.
+wired into this app with fenced inserts and 3-way patches. No install scripts.
 
   add NAME[@ref] [--pretend] [--var k=v] [--force]
                          fetch the recipe, add its packages, write its
-                         files, insert its wiring, record bogie.recipes.yaml
+                         files, insert its wiring, merge its patches,
+                         record bogie.recipes.yaml
   remove NAME [--pretend] [--force]
-                         strip the fenced wiring, delete unmodified files
-                         (edited files stay unless --force), leave
-                         db/migrate, drop the packages
+                         strip the fenced wiring, reverse patches, delete
+                         unmodified files (edited files stay unless --force),
+                         leave db/migrate, drop the packages
   update NAME[@ref] [--pretend]
                          move an installed recipe to a newer ref
   list                   installed recipes, sources and refs

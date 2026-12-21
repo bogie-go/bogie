@@ -1,8 +1,8 @@
 // Package recipes installs, updates and removes declarative Bogie recipes:
 // a bogie-recipe.yaml manifest plus text/template files, wired into a
-// generated app with fenced inserts. A recipe never runs a shell hook;
-// Bogie itself writes every file, so --pretend, remove and update stay
-// reliable (docs/DESIGN.md, issue #71).
+// generated app with fenced inserts and 3-way patches. A recipe never runs
+// a shell hook; Bogie itself writes every file, so --pretend, remove and
+// update stay reliable (docs/DESIGN.md, issue #71).
 package recipes
 
 import (
@@ -29,6 +29,7 @@ type Manifest struct {
 	Packages    []string    `yaml:"packages"`
 	Files       []File      `yaml:"files"`
 	Inserts     []Insert    `yaml:"inserts"`
+	Patches     []Patch     `yaml:"patches"`
 	Migrations  []Migration `yaml:"-"`
 	Notes       string      `yaml:"notes"`
 }
@@ -55,6 +56,13 @@ type Insert struct {
 	Code    string   `yaml:"code"`
 }
 
+// Patch is a unified-diff template applied to an existing app file by
+// 3-way merge. The target needs no bogie: marker.
+type Patch struct {
+	File string `yaml:"file"`
+	Src  string `yaml:"src"`
+}
+
 // Migration is one SQL file copied into db/migrate.
 type Migration struct {
 	Src  string `yaml:"src"`
@@ -70,6 +78,7 @@ type rawManifest struct {
 	Packages    []string  `yaml:"packages"`
 	Files       []File    `yaml:"files"`
 	Inserts     []Insert  `yaml:"inserts"`
+	Patches     []Patch   `yaml:"patches"`
 	Migrations  yaml.Node `yaml:"migrations"`
 	Notes       string    `yaml:"notes"`
 	Hooks       yaml.Node `yaml:"hooks"`
@@ -96,7 +105,7 @@ func ParseManifestBytes(b []byte) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("%s: %w", manifestName, err)
 	}
 	if raw.Hooks.Kind != 0 {
-		return Manifest{}, fmt.Errorf("%s: hooks are not supported in schema 1; a recipe is files, inserts and packages only", manifestName)
+		return Manifest{}, fmt.Errorf("%s: hooks are not supported in schema 1; a recipe is files, inserts, patches and packages only", manifestName)
 	}
 	if raw.Install.Kind != 0 {
 		return Manifest{}, fmt.Errorf("%s: install scripts are not supported in schema 1", manifestName)
@@ -109,6 +118,7 @@ func ParseManifestBytes(b []byte) (Manifest, error) {
 		Packages:    raw.Packages,
 		Files:       raw.Files,
 		Inserts:     raw.Inserts,
+		Patches:     raw.Patches,
 		Notes:       raw.Notes,
 	}
 	vars, err := parseVars(raw.Vars)
@@ -151,6 +161,17 @@ func (m Manifest) validate() error {
 		}
 		if err := safeRel(ins.File); err != nil {
 			return fmt.Errorf("%s: inserts[%d] file: %w", manifestName, i, err)
+		}
+	}
+	for i, p := range m.Patches {
+		if p.File == "" || p.Src == "" {
+			return fmt.Errorf("%s: patches[%d] needs file and src", manifestName, i)
+		}
+		if err := safeRel(p.File); err != nil {
+			return fmt.Errorf("%s: patches[%d] file: %w", manifestName, i, err)
+		}
+		if err := safeRel(p.Src); err != nil {
+			return fmt.Errorf("%s: patches[%d] src: %w", manifestName, i, err)
 		}
 	}
 	for i, mig := range m.Migrations {
