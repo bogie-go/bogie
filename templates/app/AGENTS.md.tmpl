@@ -23,6 +23,7 @@ and nothing else.
     bin/dev             bogie dev: every process in Procfile.dev together{{if .Jobs}} (server and worker){{end}}, prefixed; Ctrl-C stops them all
     bogie console       a Go prompt with ctx, s (the store) and models loaded (bogie c)
     bogie runner FILE   run a Go file (script/NAME.go; bogie g script NAME) with those same names, compiled
+    bogie r add NAME    install a recipe (also remove, update, list, info); wiring sits in fenced blocks above the bogie: slots
     make test           go test -p 1 -race -cover ./...
     make lint           gofmt check, go vet, golangci-lint
     bin/ci              every check, run locally; green ends with gh signoff

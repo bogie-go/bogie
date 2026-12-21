@@ -21,7 +21,7 @@ step() {
   printf '\n\033[1m== %s\033[0m\n' "$name"
   t=$(date +%s)
   case "$command" in
-    lint|signoff|scaffold|image|generators|channels|serves|reloads|console|updates|teardown|jobs|bindev|teardown_jobs|hyphen|teardown_hyphen) "$command" ;;
+    lint|signoff|scaffold|image|generators|channels|serves|reloads|console|updates|teardown|jobs|bindev|teardown_jobs|hyphen|teardown_hyphen|recipes|teardown_recipes) "$command" ;;
     *) sh -c "$command" ;;
   esac
   if [ $? -eq 0 ]; then
@@ -850,9 +850,70 @@ teardown() {
   (cd "$CI_APP_DIR/blog" && docker compose down -v --remove-orphans)
 }
 
+# A fresh app, a local profiler recipe, add / update / remove. The recipe
+# checkout is the untagged tree, so add has to replace the module rather
+# than look v0.1.0 up on the proxy.
+CI_RECIPE_DIR=$(mktemp -d)
+recipes() {
+  b="$CI_APP_DIR/bogie"
+  [ -x "$b" ] || { echo "no bogie binary from the scaffold step"; return 1; }
+  git clone --quiet --depth 1 --branch cursor/profiler-recipe-manifest-174d \
+    https://github.com/bogie-go/profiler.git "$CI_RECIPE_DIR/profiler" || return 1
+  (cd "$CI_RECIPE_DIR" && "$b" new recipeapp --module=example.com/recipeapp) || return 1
+  cd "$CI_RECIPE_DIR/recipeapp" || return 1
+  docker compose up -d --wait || { cd "$OLDPWD"; return 1; }
+
+  "$b" r info "$CI_RECIPE_DIR/profiler" | grep -q '^profiler ' || { echo "r info did not name profiler"; cd "$OLDPWD"; return 1; }
+  "$b" r add --pretend "$CI_RECIPE_DIR/profiler" >/dev/null || { echo "r add --pretend failed"; cd "$OLDPWD"; return 1; }
+  test ! -f bogie.recipes.yaml || { echo "r add --pretend wrote bogie.recipes.yaml"; cd "$OLDPWD"; return 1; }
+  "$b" r add "$CI_RECIPE_DIR/profiler" || { cd "$OLDPWD"; return 1; }
+  "$b" r list | grep -q '^profiler ' || { echo "r list does not show profiler"; cd "$OLDPWD"; return 1; }
+  grep -q 'replace github.com/bogie-go/profiler' go.mod || { echo "local recipe did not replace the profiler module"; grep profiler go.mod; cd "$OLDPWD"; return 1; }
+  grep -q 'bogie:recipe:profiler:start' app/application.go || { echo "boot/wire fences missing"; cd "$OLDPWD"; return 1; }
+  test -f app/controllers/profiler.go || { echo "profiler.go was not written"; cd "$OLDPWD"; return 1; }
+
+  RECIPEAPP_ENV=test go run . db prepare >/dev/null || { cd "$OLDPWD"; return 1; }
+  RECIPEAPP_ENV=test go test -p 1 -race -cover ./... || { cd "$OLDPWD"; return 1; }
+  go build ./... || { cd "$OLDPWD"; return 1; }
+
+  # /__profiler is development-only; the test env leaves the profiler off.
+  go run . db prepare >/dev/null || { cd "$OLDPWD"; return 1; }
+  SERVER_ADDR=:18084 go run . serve >"$CI_RECIPE_DIR/serve.log" 2>&1 &
+  pid=$!
+  i=0
+  until curl -fs localhost:18084/healthz >/dev/null 2>&1; do
+    i=$((i + 1))
+    if [ $i -ge 60 ]; then kill $pid 2>/dev/null; cat "$CI_RECIPE_DIR/serve.log"; cd "$OLDPWD"; return 1; fi
+    sleep 0.5
+  done
+  code=$(curl -s -o /dev/null -w '%{http_code}' localhost:18084/__profiler)
+  kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  pkill -f "go-build.*/recipeapp serve" 2>/dev/null
+  [ "$code" = 200 ] || { echo "GET /__profiler = $code"; cd "$OLDPWD"; return 1; }
+
+  # An untouched template file follows the recipe on update.
+  printf '\n// updated by bin/ci\n' >> "$CI_RECIPE_DIR/profiler/recipe/profiler.go.tmpl"
+  "$b" r update "$CI_RECIPE_DIR/profiler" || { cd "$OLDPWD"; return 1; }
+  grep -q 'updated by bin/ci' app/controllers/profiler.go || { echo "r update did not rewrite profiler.go"; cd "$OLDPWD"; return 1; }
+
+  "$b" r remove profiler || { cd "$OLDPWD"; return 1; }
+  test ! -f app/controllers/profiler.go || { echo "r remove left profiler.go"; cd "$OLDPWD"; return 1; }
+  if grep -q 'bogie:recipe:profiler' app/application.go app/controllers/*.go; then echo "r remove left a fence"; cd "$OLDPWD"; return 1; fi
+  if grep -q 'github.com/bogie-go/profiler' go.mod; then echo "go.mod still names profiler"; grep profiler go.mod; cd "$OLDPWD"; return 1; fi
+  go build ./... || { cd "$OLDPWD"; return 1; }
+  "$b" doctor || { cd "$OLDPWD"; return 1; }
+  cd "$OLDPWD" || return 1
+  echo "recipe add, /__profiler, update, remove: ok"
+}
+
+teardown_recipes() {
+  [ -f "$CI_RECIPE_DIR/recipeapp/docker-compose.yml" ] || { echo "nothing to tear down"; return 0; }
+  (cd "$CI_RECIPE_DIR/recipeapp" && docker compose down -v --remove-orphans)
+}
+
 # A green run leaves nothing in /tmp; a failed one keeps the app for a look.
 cleanup() {
-  if [ "$failed" -eq 0 ]; then rm -rf "$CI_APP_DIR" "$CI_JOBS_DIR" "$CI_HYPHEN_DIR"; fi
+  if [ "$failed" -eq 0 ]; then rm -rf "$CI_APP_DIR" "$CI_JOBS_DIR" "$CI_HYPHEN_DIR" "$CI_RECIPE_DIR"; fi
 }
 
 signoff() {
@@ -881,6 +942,8 @@ step "Generated app: live reload"   "reloads"
 step "Generated app: console, runner" "console"
 step "Old apps: app:update, then console, runner" "updates"
 step "Generated app: tear down"     "teardown"
+step "Recipes: add, serve /__profiler, update, remove" "recipes"
+step "Recipes: tear down"           "teardown_recipes"
 step "With --jobs: scaffold, g job, d job, its own bin/ci" "jobs"
 step "With --jobs: bin/dev starts web and worker, stops clean" "bindev"
 step "With --jobs: tear down"       "teardown_jobs"

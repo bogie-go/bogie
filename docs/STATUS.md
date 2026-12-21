@@ -22,6 +22,7 @@ state.
 | Recurring jobs in Rails 8-style `config/recurring.yml`, environment-keyed (issue #65) | **done** 2026-12-13 (#66), **v1.2.1 tagged 2026-12-13**, notes in `docs/release-notes/v1.2.1.md`; DESIGN §6b |
 | `bin/dev`, `Procfile.dev` and `bogie dev` on goreman (issue #63) | **done** 2026-12-12 (#64), **v1.2.0 tagged 2026-12-12**; DESIGN §12.13 |
 | `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, PR #49; **v1.1.0 tagged 2026-12-11**, notes in `docs/release-notes/v1.1.0.md`; SQL query logging in the console is v1.1.1 (2026-12-11, #55, notes in `docs/release-notes/v1.1.1.md`); DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
+| Recipes: wiring slots, then `bogie recipe` / `bogie r` (issue #71) | **slots built** 2026-12-21 (PR #73); **CLI built** 2026-12-21: `add`, `remove`, `update`, `list`, `info`; DESIGN §5c. First recipe: `github.com/bogie-go/profiler` |
 
 ## What works today
 
@@ -130,6 +131,10 @@ Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
     bogie doctor [-h]                                 markers once each, tools pinned, layout
                                                       files, every controller and namespace
                                                       constructed and mounted
+    bogie r add profiler                              install a recipe: packages, files, fenced
+                                                      wiring, bogie.recipes.yaml. Also remove,
+                                                      update, list, info. A local path uses
+                                                      replace so an untagged module still builds
     bogie app:update [--pretend]                      three-way merge to this Bogie's layout,
                                                       base rendered by the recorded version
 

@@ -190,7 +190,7 @@ database. No fixtures directory: fixed data is seeds.
 | | installed tool `bogie` | the app's own binary |
 | --- | --- | --- |
 | Where it runs | a developer's laptop | laptop **and** the deployed container |
-| Knows about | templates, the layout | config, database, the running app |
+| Knows about | templates, the layout, recipes (`recipe` / `r`) | config, database, the running app |
 | Commands | `new`, `g`, `d` (including `g script`), `doctor`, `app:update`, the `db:*` / `credentials:*` tasks as proxies, `db:status` (read-only, in the tool), and `console` / `runner`, which generate a dev-only host and run it (§12.14) | `serve`, `worker`, `db …`, `migrate …` |
 
 The runtime commands cannot live only in `bogie`: on a deployed host there is no
@@ -346,7 +346,7 @@ markers exactly once, and that both packages export `WithQueryObserver`.
 `bogie app:update` brings the slots and the hook into an older app: the
 three-way merge is enough for an untouched file, and a `Close` that already
 starts with the channels hub close keeps that line and gains the marker
-under it. `bogie recipe` itself is a later step.
+under it. `bogie recipe` / `bogie r` installs a recipe on top of those slots (§5c).
 
 **Controllers and namespaces, decided 2026-10-03.** The first cut made every
 controller a Go package (`posts_controller/`, one file per action). That
@@ -769,6 +769,38 @@ Renames cannot be told from a drop and an add, so a rename removes the old
 field and adds the new, and the reader moves what the old name carried.
 
 
+## 5c. `bogie recipe`: third-party recipes
+
+Issue #71. A recipe is a `bogie-recipe.yaml` plus `text/template` files. It
+is declarative: no shell hooks, no install scripts. After `add`, the app
+compiles with ordinary `go` tooling and never imports Bogie.
+
+`bogie recipe` (alias `bogie r`) has five commands: `add`, `remove`,
+`update`, `list`, `info`. A bare name is `github.com/bogie-go/<name>`; a
+path with `/` is a repo URL; `./dir` or an absolute path is a local tree.
+When `@ref` is omitted, the latest semver tag is used, or the default
+branch if the repo has no tags.
+
+Each insert is wrapped in `// bogie:recipe:<name>:start` …
+`// bogie:recipe:<name>:end` directly above its slot (`bogie:boot`,
+`bogie:wire`, `bogie:middleware`, `bogie:close`, `bogie:controllers`,
+`bogie:commands`, and the rest). Imports are added and the file is run
+through goimports and gofmt. Installed recipes are recorded in
+`bogie.recipes.yaml` beside `bogie.toml`: name, source, resolved ref,
+packages, files with SHA-256 hashes, inserts, and migrations.
+
+`remove` strips the fences, deletes unmodified files (an edited file stays
+unless `--force`), leaves `db/migrate` with a note, drops any local
+`replace` the install added, and runs `go mod tidy`. `update` refreshes
+packages, replaces unmodified fences (or merges and warns), three-way
+merges template files the way `app:update` does, and copies only
+migrations not already recorded.
+
+A local recipe whose `go.mod` module path matches a `packages:` entry is
+wired with `go mod edit -replace`, so an untagged tree can be installed
+before the version is on the proxy. The first recipe is
+`github.com/bogie-go/profiler`.
+
 ## 6. Configuration and deploy
 
 Both are carried over from kchat unchanged in shape:
@@ -838,6 +870,9 @@ notes rather than reinventing.
    absence fails the step loudly rather than skipping it.
 3. **Marker-removal tests**: delete each marker, expect a named error and no
    partial write.
+4. **A recipe step in `bin/ci`**: a fresh app, `bogie r add` of a local
+   profiler checkout, the app's own tests, `/__profiler` answering, then
+   `update` and `remove`, and `go.mod` without the recipe package.
 
 ---
 
