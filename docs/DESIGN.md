@@ -329,6 +329,25 @@ marker is missing it stops and names the file — it does not guess. `bogie doct
 checks that every marker exists exactly once. Keep C in reserve if marker drift
 proves common.
 
+**Recipe wiring slots (2026-12-21, issue #71, step 1).** Declarative recipes
+will insert fenced Go (`// bogie:recipe:<name>:start` … `:end`) above
+well-known markers. Three slots sit in the base templates so a recipe can
+reach boot, HTTP middleware and shutdown without a new marker per recipe:
+`// bogie:boot` in `NewApplication`, above the `Boot` call, with a
+`bootOpts []BootOption` that recipes append to before the pool opens;
+`// bogie:middleware` in `SetupRoutes`, after the core middleware and before
+controller routes; `// bogie:close` in `Application.Close`, before the store
+closes. `app.WithQueryObserver` (and `adapter.WithQueryObserver`) is the
+generic hook a boot insert appends: a callback
+`(ctx, sql, args, duration, err)` on the same pgx tracer as `WithQueryLog`,
+with the statement's context so a request-scoped observer can find its
+request. Bogie core names no recipe. `bogie doctor` checks each of the three
+markers exactly once, and that both packages export `WithQueryObserver`.
+`bogie app:update` brings the slots and the hook into an older app: the
+three-way merge is enough for an untouched file, and a `Close` that already
+starts with the channels hub close keeps that line and gains the marker
+under it. `bogie recipe` itself is a later step.
+
 **Controllers and namespaces, decided 2026-10-03.** The first cut made every
 controller a Go package (`posts_controller/`, one file per action). That
 is not what kchat has: its `internal_controllers` holds conversations, inboxes,
@@ -642,6 +661,14 @@ app from the morning's commit to the afternoon's, merging an edited
 rather than merged, the marker is rewritten, and the credentials file and
 key are never looked at. A `+dirty` recorded version cannot be served by any
 proxy, and the command says so and reports two-way without writing.
+
+**Recipe slots (2026-12-21, issue #71).** `// bogie:boot`, `// bogie:middleware`
+and `// bogie:close` are template lines, so the merge adds them to a file the
+user never touched. An app with channels has already changed the first line of
+`Application.Close`; that overlap is resolved by keeping the hub close and
+putting the marker under it (`internal/commands/update_recipes.go`). Any slot
+the merge still left out is inserted the same way, and `doctor` then checks
+each marker once.
 
 **The console and runner (2026-12-10, §12.14).** The merge alone brings an
 old app most of the way: for a v1.0.0 app it `create`s `app/boot.go` and
@@ -1449,7 +1476,10 @@ best metaphor for a scaffold, but a common word), **Ballast**, **Turnout**,
       and `adapter.WithQueryLog(fn)`, a plain callback `(sql, args, duration,
       err)` that attaches a pgx `QueryTracer` only when given (without it,
       the old `pgxpool.New` path, no overhead, so the server and `bogie
-      runner` are unchanged); `app.WithQueryLog` forwards it from `Boot`. The
+      runner` are unchanged); `app.WithQueryLog` forwards it from `Boot`.
+      `WithQueryObserver` is the same tracer with the statement's context
+      (`ctx, sql, args, duration, err`), for a recipe or other observer that
+      has to know which request ran the query. The
       host, which may import pgx, puts its own tracer on the pool behind `q`
       and `db`. Both feed `SQLLog` (`templates/console/sqllog.go`, stdlib
       only, copied into the host like `repl.go`): one line per statement on
@@ -1499,10 +1529,11 @@ first one is asked for.
   field and one per channel on the root `Server`, the hub's start (a
   statement and its error check, inserted as one multi-line wire whose first
   line makes it idempotent) and each channel's construction above
-  `bogie:wire`, a `r.GET` above `bogie:routes`. `Application.Close` has
-  no marker; `_ = a.Server.Channels.Close()` goes below its first line,
-  which is checked with the markers before anything is written, so a missing
-  anchor is a named error with no partial write. Marker inserts now compare
+  `bogie:wire`, a `r.GET` above `bogie:routes`. `_ = a.Server.Channels.Close()`
+  goes below `Application.Close`'s first line, which is checked with the
+  markers before anything is written, so a missing anchor is a named error
+  with no partial write. The hub still closes first; `// bogie:close` sits
+  under that line, before the store. Marker inserts now compare
   word by word, since gofmt pads a field once a longer one joins it.
 - **Across servers, without Redis.** `PostgresBroadcaster` LISTENs on one
   dedicated `pgx.Conn` per process (application_name `bogie-channels`),

@@ -100,7 +100,10 @@ docs/                   DESIGN.md (the why), STATUS.md (the state)
 
 - Generators insert one line above a marker (`// bogie:controllers`,
   `// bogie:wire`, `// bogie:routes`, `// bogie:jobs`), idempotently, add the
-  import, and format the file with `go/format`.
+  import, and format the file with `go/format`. Recipe slots
+  (`// bogie:boot`, `// bogie:middleware`, `// bogie:close`) are the same
+  kind of marker: `doctor` checks each once, and `app:update` adds them to
+  an older app.
 - **Every marker is checked before any file is written.** A missing marker is
   a named error with no partial write, and there are tests for that. Keep it so.
 - Output is one line per file: `create` / `insert` / `skip` / `conflict` per file,

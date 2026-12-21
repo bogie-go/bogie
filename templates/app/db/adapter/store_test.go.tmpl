@@ -1,0 +1,38 @@
+package adapter_test
+
+import (
+	"context"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"{{.Module}}/config"
+	"{{.Module}}/db/adapter"
+)
+
+var _ = Describe("WithQueryObserver", func() {
+	It("hands each finished statement to the callback with the context it ran on", func() {
+		type ctxKey struct{}
+		ctx := context.WithValue(context.Background(), ctxKey{}, "observed")
+
+		cfg, err := config.Load()
+		Expect(err).NotTo(HaveOccurred())
+
+		var gotCtx context.Context
+		var calls int
+		observed, err := adapter.Open(ctx, cfg.Database.URL, adapter.WithQueryObserver(
+			func(ctx context.Context, sql string, args []any, d time.Duration, err error) {
+				calls++
+				gotCtx = ctx
+			},
+		))
+		Expect(err).NotTo(HaveOccurred())
+		defer observed.Close()
+
+		Expect(observed.Ping(ctx)).To(Succeed())
+		Expect(calls).To(BeNumerically(">=", 1))
+		Expect(gotCtx).NotTo(BeNil())
+		Expect(gotCtx.Value(ctxKey{})).To(Equal("observed"))
+	})
+})

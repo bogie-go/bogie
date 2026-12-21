@@ -262,7 +262,8 @@ pushing; on a clean tree a green run signs off the commit.
   golden files: `go test ./internal/generate -update` rewrites them after an
   intended change; review the diff.
 - Markers (`// bogie:controllers`, `bogie:wire`, `bogie:routes`, `bogie:jobs`,
-  `bogie:config`, `bogie:env`, `bogie:validate`, `bogie:commands`)
+  `bogie:config`, `bogie:env`, `bogie:validate`, `bogie:commands`,
+  `bogie:boot`, `bogie:middleware`, `bogie:close`)
   are edited by `internal/markers`: insert above, idempotent, import added,
   file formatted with `go/format`; every marker checked before any file is
   written. A namespace package carries its own `controllers` and `routes`

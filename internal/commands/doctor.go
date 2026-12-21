@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -66,7 +67,10 @@ func Doctor(args []string, out io.Writer) error {
 
 	markerFiles := []struct{ file, marker string }{
 		{"app/controllers/application.go", "controllers"},
+		{"app/application.go", "boot"},
 		{"app/application.go", "wire"},
+		{"app/application.go", "close"},
+		{"app/controllers/routes.go", "middleware"},
 		{"app/controllers/routes.go", "routes"},
 		{"config/config.go", "config"},
 		{"config/config.go", "defaults"},
@@ -128,6 +132,15 @@ func Doctor(args []string, out io.Writer) error {
 
 	for _, f := range []string{"db/sqlc.yaml", "db/db.go", "bin/ci", "docker-compose.yml", "AGENTS.md"} {
 		check(f, exists(f))
+	}
+	// Recipes append WithQueryObserver through bootOpts; an app that has
+	// not picked up the hook cannot compile that insert.
+	for _, f := range []string{"app/boot.go", "db/adapter/store.go"} {
+		src, err := read(f)
+		if err == nil && !bytes.Contains(src, []byte("func WithQueryObserver(")) {
+			err = fmt.Errorf("missing WithQueryObserver; run bogie app:update")
+		}
+		check("WithQueryObserver in "+f, err)
 	}
 	if err := exists("config/master.key"); err != nil {
 		check("config/master.key", fmt.Errorf("missing; development reads the environment only until someone copies it over"))

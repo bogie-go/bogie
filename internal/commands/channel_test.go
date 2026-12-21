@@ -79,7 +79,7 @@ func TestChannelGenerateAndDestroy(t *testing.T) {
 		`"example.com/blog/app/channels"`,
 		"server.Channels, err = channels.Start(ctx, cfg.Database.URL, log, channels.AllowAnyOrigin(cfg.Env == config.EnvDevelopment))\n\tif err != nil {\n\t\treturn nil, err\n\t}\n",
 		"server.ChatChannel = channels.NewChatChannel(server.Channels, log)\n\t// bogie:wire",
-		"func (a *Application) Close() {\n\t_ = a.Server.Channels.Close()\n\tif a.Store != nil {",
+		"func (a *Application) Close() {\n\t_ = a.Server.Channels.Close()\n\t// Recipe cleanup on shutdown, before the store closes.\n\t// bogie:close\n\tif a.Store != nil {",
 	} {
 		if !strings.Contains(application, want) {
 			t.Errorf("app/application.go lacks %q:\n%s", want, application)
