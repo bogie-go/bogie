@@ -1,38 +1,48 @@
-package adapter_test
+package adapter
 
 import (
 	"context"
+	"testing"
 	"time"
 
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
-
 	"{{.Module}}/config"
-	"{{.Module}}/db/adapter"
 )
 
-var _ = Describe("WithQueryObserver", func() {
-	It("hands each finished statement to the callback with the context it ran on", func() {
-		type ctxKey struct{}
-		ctx := context.WithValue(context.Background(), ctxKey{}, "observed")
+// Ping does not go through pgx's QueryTracer, so this runs a real statement
+// on the observed pool.
+func TestWithQueryObserverReportsTheStatementContext(t *testing.T) {
+	t.Setenv(config.EnvVar, config.EnvTest)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 
-		cfg, err := config.Load()
-		Expect(err).NotTo(HaveOccurred())
+	type ctxKey struct{}
+	ctx := context.WithValue(context.Background(), ctxKey{}, "observed")
 
-		var gotCtx context.Context
-		var calls int
-		observed, err := adapter.Open(ctx, cfg.Database.URL, adapter.WithQueryObserver(
-			func(ctx context.Context, sql string, args []any, d time.Duration, err error) {
-				calls++
-				gotCtx = ctx
-			},
-		))
-		Expect(err).NotTo(HaveOccurred())
-		defer observed.Close()
+	var got context.Context
+	var sqls []string
+	store, err := Open(ctx, cfg.Database.URL, WithQueryObserver(
+		func(ctx context.Context, sql string, args []any, d time.Duration, err error) {
+			got = ctx
+			sqls = append(sqls, sql)
+		},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
 
-		Expect(observed.Ping(ctx)).To(Succeed())
-		Expect(calls).To(BeNumerically(">=", 1))
-		Expect(gotCtx).NotTo(BeNil())
-		Expect(gotCtx.Value(ctxKey{})).To(Equal("observed"))
-	})
-})
+	if _, err := store.pool.Exec(ctx, "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(sqls) == 0 {
+		t.Fatal("WithQueryObserver was not called")
+	}
+	if sqls[len(sqls)-1] != "SELECT 1" {
+		t.Fatalf("sql = %q, want SELECT 1", sqls[len(sqls)-1])
+	}
+	if got == nil || got.Value(ctxKey{}) != "observed" {
+		t.Fatalf("observer context = %v, want the query's context", got)
+	}
+}
