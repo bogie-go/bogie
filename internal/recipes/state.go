@@ -24,6 +24,7 @@ type Installed struct {
 	Packages   []string          `yaml:"packages,omitempty"`
 	Files      []InstalledFile   `yaml:"files,omitempty"`
 	Inserts    []InstalledInsert `yaml:"inserts,omitempty"`
+	Patches    []InstalledPatch  `yaml:"patches,omitempty"`
 	Migrations []string          `yaml:"migrations,omitempty"`
 	Replace    []string          `yaml:"replace,omitempty"`
 	Vars       map[string]string `yaml:"vars,omitempty"`
@@ -40,6 +41,19 @@ type InstalledInsert struct {
 	File   string `yaml:"file"`
 	Slot   string `yaml:"slot"`
 	SHA256 string `yaml:"sha256"`
+}
+
+// InstalledPatch is one 3-way patch as add recorded it. The rendered
+// unified diff and the Base it applied to are kept so update and remove
+// can reconstruct Theirs without the recipe tree that was installed.
+type InstalledPatch struct {
+	File         string `yaml:"file"`
+	Src          string `yaml:"src"`
+	PatchSHA256  string `yaml:"patch_sha256"`
+	BaseSHA256   string `yaml:"base_sha256"`
+	TheirsSHA256 string `yaml:"theirs_sha256"`
+	Patch        string `yaml:"patch"`
+	Base         string `yaml:"base"`
 }
 
 // LoadState reads bogie.recipes.yaml. A missing file is an empty state.
