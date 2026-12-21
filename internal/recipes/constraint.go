@@ -2,6 +2,7 @@ package recipes
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -44,12 +45,15 @@ func isDevVersion(v string) bool {
 	if strings.Contains(v, "+dirty") {
 		return true
 	}
-	// go install from a clone stamps v0.0.0-<date>-<commit>.
-	if strings.HasPrefix(v, "v0.0.0-") {
+	// go install from a clone stamps a pseudo-version:
+	// v0.0.0-<date>-<commit>, or v1.2.2-0.<date>-<commit> after a tag.
+	if pseudoVersion.MatchString(v) {
 		return true
 	}
 	return false
 }
+
+var pseudoVersion = regexp.MustCompile(`\d{14}-[0-9a-fA-F]+`)
 
 func splitConstraint(c string) []string {
 	c = strings.ReplaceAll(c, ",", " ")

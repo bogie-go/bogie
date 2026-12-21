@@ -114,6 +114,9 @@ func TestConstraint(t *testing.T) {
 	if err := CheckBogie(">=1.3.0", "dev+abc"); err != nil {
 		t.Fatal(err)
 	}
+	if err := CheckBogie(">=1.3.0", "v1.2.2-0.20261221122603-a790d430d923"); err != nil {
+		t.Fatal(err)
+	}
 	if err := CheckBogie(">=1.3.0", "v1.3.0"); err != nil {
 		t.Fatal(err)
 	}
