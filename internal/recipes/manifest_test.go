@@ -110,6 +110,31 @@ func TestSafeRelRejectsEscape(t *testing.T) {
 	}
 }
 
+func TestReservedDestinations(t *testing.T) {
+	for _, dest := range []string{"bogie.toml", "go.mod", "go.sum", "bogie.recipes.yaml", ".git/hooks/pre-commit"} {
+		src := "schema: 1\nname: demo\nfiles:\n  - src: recipe/x.go\n    dest: " + dest + "\n"
+		if _, err := ParseManifestBytes([]byte(src)); err == nil {
+			t.Errorf("dest %s should be reserved", dest)
+		}
+	}
+}
+
+func TestSymlinkSrcCannotEscapeRecipe(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "recipe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bogie-recipe.yaml"), []byte("schema: 1\nname: demo\nfiles:\n  - src: recipe/x.go\n    dest: app/x.go\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/hostname", filepath.Join(dir, "recipe", "x.go")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseManifest(dir); err == nil {
+		t.Fatal("symlink src that leaves the recipe should fail")
+	}
+}
+
 func TestConstraint(t *testing.T) {
 	if err := CheckBogie(">=1.3.0", "dev+abc"); err != nil {
 		t.Fatal(err)

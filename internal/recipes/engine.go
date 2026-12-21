@@ -132,7 +132,7 @@ func Add(spec string, opts Options) error {
 	if err != nil {
 		return err
 	}
-	if err := checkSlots(opts.Root, r.Manifest); err != nil {
+	if err := preflightAdd(opts.Root, plan, opts.Force); err != nil {
 		return err
 	}
 	if _, err := applyPackages(opts.Root, r.Dir, r.Manifest.Packages, r.Local, opts.Out, opts.Pretend, opts.say); err != nil {
@@ -192,6 +192,7 @@ func Remove(name string, opts Options) error {
 			return err
 		}
 	}
+	kept := false
 	for _, f := range inst.Files {
 		path := filepath.Join(opts.Root, filepath.FromSlash(f.Path))
 		b, err := os.ReadFile(path)
@@ -204,6 +205,7 @@ func Remove(name string, opts Options) error {
 		}
 		if Hash(b) != f.SHA256 && !opts.Force {
 			opts.say("%12s  %s was edited; left in place (bogie recipe remove --force deletes it)\n", "keep", f.Path)
+			kept = true
 			continue
 		}
 		opts.say("%12s  %s\n", "remove", f.Path)
@@ -221,9 +223,17 @@ func Remove(name string, opts Options) error {
 		}
 	}
 	// Tidy while a local replace is still in place, so an untagged module
-	// is not looked up on the proxy; then drop the replace and tidy again.
+	// is not looked up on the proxy. A kept edited file still imports that
+	// module, so the replace and the state entry stay until --force.
 	if err := tidy(opts.Root, opts.Out, opts.Pretend, opts.say); err != nil {
 		return err
+	}
+	if kept {
+		opts.say("%12s  recipe %s is still installed because edited files remain; bogie recipe remove --force %s finishes\n", "note", name, name)
+		if opts.Pretend {
+			return nil
+		}
+		return fmt.Errorf("recipe %s: edited files kept; rerun with --force to delete them", name)
 	}
 	if err := dropReplaces(opts.Root, inst.Replace, opts.Out, opts.Pretend, opts.say); err != nil {
 		return err
@@ -289,28 +299,29 @@ func Update(spec string, opts Options) error {
 		return err
 	}
 
-	if err := dropReplaces(opts.Root, inst.Replace, opts.Out, opts.Pretend, opts.say); err != nil {
+	plan, err := buildPlan(opts.Root, r, vars, opts.App)
+	if err != nil {
 		return err
 	}
+
+	// Apply the new replace before dropping the old one, so a failure
+	// never leaves go.mod pointing at an untagged module with no replace.
 	replaces, err := applyPackages(opts.Root, r.Dir, r.Manifest.Packages, r.Local, opts.Out, opts.Pretend, opts.say)
 	if err != nil {
 		return err
 	}
 
 	oldFiles, oldInserts, _ := renderOld(opts, inst)
+	renderInserts(oldInserts, opts.App, inst.Name, inst.Vars)
 
-	if err := updateInserts(opts, inst, r.Manifest, oldInserts); err != nil {
-		return err
-	}
-
-	plan, err := buildPlan(opts.Root, r, vars, opts.App)
-	if err != nil {
+	if err := updateInserts(opts, inst, plan.inserts, oldInserts); err != nil {
 		return err
 	}
 	recordedFiles := map[string]InstalledFile{}
 	for _, f := range inst.Files {
 		recordedFiles[f.Path] = f
 	}
+	conflicts := 0
 	for _, f := range plan.files {
 		path := filepath.Join(opts.Root, filepath.FromSlash(f.dest))
 		ours, err := os.ReadFile(path)
@@ -346,6 +357,7 @@ func Update(spec string, opts Options) error {
 				return err
 			}
 			if conflict {
+				conflicts++
 				opts.say("%12s  %s\n", "conflict", f.dest)
 			} else {
 				opts.say("%12s  %s\n", "merged", f.dest)
@@ -409,16 +421,39 @@ func Update(spec string, opts Options) error {
 	if err := tidy(opts.Root, opts.Out, opts.Pretend, opts.say); err != nil {
 		return err
 	}
+	var stale []string
+	for _, mod := range inst.Replace {
+		if !contains(replaces, mod) {
+			stale = append(stale, mod)
+		}
+	}
+	if err := dropReplaces(opts.Root, stale, opts.Out, opts.Pretend, opts.say); err != nil {
+		return err
+	}
+	if len(stale) > 0 {
+		if err := tidy(opts.Root, opts.Out, opts.Pretend, opts.say); err != nil {
+			return err
+		}
+	}
 	if opts.Pretend {
+		if conflicts > 0 {
+			return fmt.Errorf("recipe update: %d conflict(s)", conflicts)
+		}
 		return nil
 	}
-	installed, err := snapshot(opts.Root, r, vars, replaces, plan)
+	installed, err := snapshot(opts.Root, r, vars, replaces, plan, &inst)
 	if err != nil {
 		return err
 	}
 	installed.Migrations = migrations
 	state.Recipes[idx] = installed
-	return SaveState(opts.Root, state)
+	if err := SaveState(opts.Root, state); err != nil {
+		return err
+	}
+	if conflicts > 0 {
+		return fmt.Errorf("recipe update: %d conflict(s); resolve the markers, then run bogie doctor", conflicts)
+	}
+	return nil
 }
 
 type plannedFile struct {
@@ -440,10 +475,13 @@ type plan struct {
 }
 
 func buildPlan(root string, r *Resolved, vars map[string]string, app scaffold.Vars) (plan, error) {
-	p := plan{inserts: r.Manifest.Inserts, vars: vars, recipe: r}
+	p := plan{vars: vars, recipe: r}
 	data := templateData(app, r.Manifest.Name, vars)
 	for _, f := range r.Manifest.Files {
-		src := filepath.Join(r.Dir, filepath.FromSlash(f.Src))
+		src, err := confinedFile(r.Dir, f.Src)
+		if err != nil {
+			return plan{}, fmt.Errorf("recipe file %s: %w", f.Src, err)
+		}
 		b, err := os.ReadFile(src)
 		if err != nil {
 			return plan{}, fmt.Errorf("recipe file %s: %w", f.Src, err)
@@ -461,8 +499,19 @@ func buildPlan(root string, r *Resolved, vars map[string]string, app scaffold.Va
 		}
 		p.files = append(p.files, plannedFile{dest: f.Dest, content: rendered})
 	}
+	for _, ins := range r.Manifest.Inserts {
+		rendered, err := renderTemplate("insert", []byte(ins.Code), data)
+		if err != nil {
+			return plan{}, err
+		}
+		ins.Code = string(rendered)
+		p.inserts = append(p.inserts, ins)
+	}
 	for _, mig := range r.Manifest.Migrations {
-		src := filepath.Join(r.Dir, filepath.FromSlash(mig.Src))
+		src, err := confinedFile(r.Dir, mig.Src)
+		if err != nil {
+			return plan{}, fmt.Errorf("recipe migration %s: %w", mig.Src, err)
+		}
 		b, err := os.ReadFile(src)
 		if err != nil {
 			return plan{}, fmt.Errorf("recipe migration %s: %w", mig.Src, err)
@@ -564,7 +613,7 @@ func writePlan(opts Options, p plan, updating bool) error {
 	if !r.Local {
 		replaces = nil
 	}
-	installed, err := snapshot(opts.Root, r, p.vars, replaces, p)
+	installed, err := snapshot(opts.Root, r, p.vars, replaces, p, nil)
 	if err != nil {
 		return err
 	}
@@ -577,7 +626,7 @@ func writePlan(opts Options, p plan, updating bool) error {
 	return SaveState(opts.Root, state)
 }
 
-func snapshot(root string, r *Resolved, vars map[string]string, replaces []string, p plan) (Installed, error) {
+func snapshot(root string, r *Resolved, vars map[string]string, replaces []string, p plan, prev *Installed) (Installed, error) {
 	inst := Installed{
 		Name:     r.Manifest.Name,
 		Source:   r.Spec.Source,
@@ -587,24 +636,47 @@ func snapshot(root string, r *Resolved, vars map[string]string, replaces []strin
 		Vars:     vars,
 	}
 	for _, f := range p.files {
-		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f.dest)))
-		if err != nil {
-			b = f.content
-		}
-		inst.Files = append(inst.Files, InstalledFile{Path: f.dest, SHA256: Hash(b)})
+		// Hash the recipe's rendered output, not the file on disk: an
+		// update that kept a user edit must not make remove treat that
+		// edit as the recipe's own content.
+		inst.Files = append(inst.Files, InstalledFile{Path: f.dest, SHA256: Hash(f.content)})
 	}
 	insertsByFile := map[string]int{}
-	for _, ins := range r.Manifest.Inserts {
-		src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(ins.File)))
-		if err != nil {
-			return Installed{}, err
+	prevInserts := map[string][]InstalledInsert{}
+	if prev != nil {
+		for _, ins := range prev.Inserts {
+			prevInserts[ins.File] = append(prevInserts[ins.File], ins)
 		}
-		bodies := FenceBodies(src, r.Manifest.Name)
-		i := insertsByFile[ins.File]
-		insertsByFile[ins.File] = i + 1
-		sum := Hash([]byte(fenceBody(ins.Code, "")))
-		if i < len(bodies) {
-			sum = Hash([]byte(strings.TrimSpace(bodies[i])))
+	}
+	for _, ins := range p.inserts {
+		rendered := Hash([]byte(strings.TrimSpace(fenceBody(ins.Code, "\t"))))
+		sum := rendered
+		src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(ins.File)))
+		if err == nil {
+			bodies := FenceBodies(src, r.Manifest.Name)
+			i := insertsByFile[ins.File]
+			insertsByFile[ins.File] = i + 1
+			if i < len(bodies) {
+				onDisk := Hash([]byte(strings.TrimSpace(bodies[i])))
+				prevHash := ""
+				if rec := prevInserts[ins.File]; i < len(rec) {
+					prevHash = rec[i].SHA256
+				}
+				switch {
+				case prev == nil:
+					// add: the fence was just written; record what landed
+					// so gofmt realignment is not a later false edit.
+					sum = onDisk
+				case onDisk == rendered || onDisk == prevHash:
+					sum = onDisk
+				default:
+					// User edit kept: remember the recipe's fence, not theirs.
+					sum = rendered
+					if prevHash != "" {
+						sum = prevHash
+					}
+				}
+			}
 		}
 		inst.Inserts = append(inst.Inserts, InstalledInsert{File: ins.File, Slot: SlotMarker(ins.Slot), SHA256: sum})
 	}
@@ -612,6 +684,59 @@ func snapshot(root string, r *Resolved, vars map[string]string, replaces []strin
 		inst.Migrations = append(inst.Migrations, m.dest)
 	}
 	return inst, nil
+}
+
+func preflightAdd(root string, p plan, force bool) error {
+	if err := checkSlots(root, p.recipe.Manifest); err != nil {
+		return err
+	}
+	for _, f := range p.files {
+		if err := reservedDest(f.dest); err != nil {
+			return err
+		}
+		path := filepath.Join(root, filepath.FromSlash(f.dest))
+		existing, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(existing, f.content) && !force {
+			return fmt.Errorf("%s already exists and differs; --force overwrites it", f.dest)
+		}
+	}
+	for _, m := range p.migrations {
+		if err := reservedDest(m.dest); err != nil {
+			return err
+		}
+		path := filepath.Join(root, filepath.FromSlash(m.dest))
+		existing, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(existing, m.content) {
+			return fmt.Errorf("%s already exists and differs", m.dest)
+		}
+	}
+	return nil
+}
+
+func renderInserts(byFile map[string][]Insert, app scaffold.Vars, name string, vars map[string]string) {
+	data := templateData(app, name, vars)
+	for file, list := range byFile {
+		for i, ins := range list {
+			rendered, err := renderTemplate("insert", []byte(ins.Code), data)
+			if err != nil {
+				continue
+			}
+			list[i].Code = string(rendered)
+		}
+		byFile[file] = list
+	}
 }
 
 func checkSlots(root string, m Manifest) error {
@@ -726,11 +851,18 @@ func mergeText(ours, base, theirs []byte) ([]byte, bool, error) {
 }
 
 func renderOld(opts Options, inst Installed) (map[string][]byte, map[string][]Insert, error) {
-	fetch := inst.Source
-	if !isLocalSource(inst.Source) && inst.Ref != "" && inst.Ref != "local" {
-		fetch = inst.Source + "@" + inst.Ref
+	var r *Resolved
+	var err error
+	if isLocalSource(inst.Source) && inst.Ref != "" && inst.Ref != "local" {
+		r, err = resolveLocalRef(inst.Source, inst.Ref)
 	}
-	r, err := Resolve(fetch)
+	if r == nil {
+		fetch := inst.Source
+		if !isLocalSource(inst.Source) && inst.Ref != "" && inst.Ref != "local" {
+			fetch = inst.Source + "@" + inst.Ref
+		}
+		r, err = Resolve(fetch)
+	}
 	if err != nil {
 		return map[string][]byte{}, map[string][]Insert{}, err
 	}
@@ -758,13 +890,13 @@ func isLocalSource(source string) bool {
 // updateInserts replaces unmodified fenced blocks with the new recipe's
 // code, three-way merges an edited block, drops leftover fences, and
 // inserts any new slots.
-func updateInserts(opts Options, inst Installed, man Manifest, oldInserts map[string][]Insert) error {
+func updateInserts(opts Options, inst Installed, inserts []Insert, oldInserts map[string][]Insert) error {
 	recorded := map[string][]InstalledInsert{}
 	for _, ins := range inst.Inserts {
 		recorded[ins.File] = append(recorded[ins.File], ins)
 	}
 	wanted := map[string][]Insert{}
-	for _, ins := range man.Inserts {
+	for _, ins := range inserts {
 		wanted[ins.File] = append(wanted[ins.File], ins)
 	}
 	seen := map[string]bool{}

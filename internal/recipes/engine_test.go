@@ -118,6 +118,148 @@ func TestUpdateLocalRecipe(t *testing.T) {
 	}
 }
 
+func TestRemoveKeepsEditedFileAfterUpdate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a generated app")
+	}
+	app, recipe, opts := setupHelloApp(t)
+	if err := Add(recipe, opts); err != nil {
+		t.Fatalf("add: %v\n%s", err, opts.Out)
+	}
+	path := filepath.Join(app, "app/controllers/hello.go")
+	edited := read(t, app, "app/controllers/hello.go") + "\n// mine\n"
+	if err := os.WriteFile(path, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resetOut(opts)
+	if err := Update(recipe, opts); err != nil {
+		t.Fatalf("update: %v\n%s", err, opts.Out)
+	}
+	if !strings.Contains(read(t, app, "app/controllers/hello.go"), "// mine") {
+		t.Fatal("update dropped the user edit")
+	}
+	resetOut(opts)
+	err := Remove("hello", opts)
+	if err == nil {
+		t.Fatal("remove should not finish while an edited file remains")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("edited hello.go should still be there")
+	}
+	if !strings.Contains(read(t, app, "app/controllers/hello.go"), "// mine") {
+		t.Fatal("remove deleted or rewrote the edited file")
+	}
+}
+
+func TestRemoveKeepsReplaceUntilForce(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a generated app")
+	}
+	app, recipe, opts := setupHelloApp(t)
+	if err := Add(recipe, opts); err != nil {
+		t.Fatalf("add: %v\n%s", err, opts.Out)
+	}
+	path := filepath.Join(app, "app/controllers/hello.go")
+	if err := os.WriteFile(path, []byte(read(t, app, "app/controllers/hello.go")+"\n// mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resetOut(opts)
+	if err := Remove("hello", opts); err == nil {
+		t.Fatal("remove without --force should stop while the edited file remains")
+	}
+	mod := read(t, app, "go.mod")
+	if !strings.Contains(mod, "replace example.com/hello") {
+		t.Fatalf("kept file still needs the local replace:\n%s", mod)
+	}
+	build := exec.Command("go", "build", "./...")
+	build.Dir = app
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("app should still build with the kept file:\n%s", out)
+	}
+	opts.Force = true
+	resetOut(opts)
+	if err := Remove("hello", opts); err != nil {
+		t.Fatalf("remove --force: %v\n%s", err, opts.Out)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("remove --force should delete the edited file")
+	}
+	if strings.Contains(read(t, app, "go.mod"), "example.com/hello") {
+		t.Fatalf("go.mod still names the recipe:\n%s", read(t, app, "go.mod"))
+	}
+}
+
+func TestAddConflictLeavesGoModUntouched(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a generated app")
+	}
+	app, recipe, opts := setupHelloApp(t)
+	before := read(t, app, "go.mod")
+	if err := os.WriteFile(filepath.Join(app, "app/controllers/hello.go"), []byte("package controllers\n\n// already here\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Add(recipe, opts); err == nil {
+		t.Fatal("add should refuse a conflicting dest")
+	}
+	if read(t, app, "go.mod") != before {
+		t.Fatalf("go.mod changed on conflict:\nbefore:\n%s\nafter:\n%s", before, read(t, app, "go.mod"))
+	}
+	if _, err := os.Stat(filepath.Join(app, StateFile)); !os.IsNotExist(err) {
+		t.Fatal("conflict wrote bogie.recipes.yaml")
+	}
+}
+
+func TestInsertCodeRendersTemplate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a generated app")
+	}
+	app, recipe, opts := setupHelloApp(t)
+	yaml := read(t, recipe, "bogie-recipe.yaml")
+	yaml = strings.Replace(yaml, "_ = hello.Message()", "_ = hello.Message(); _ = \"{{.Module}}\"", 1)
+	if err := os.WriteFile(filepath.Join(recipe, "bogie-recipe.yaml"), []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Add(recipe, opts); err != nil {
+		t.Fatalf("add: %v\n%s", err, opts.Out)
+	}
+	got := read(t, app, "app/application.go")
+	if strings.Contains(got, "{{.Module}}") {
+		t.Fatalf("insert left the template action unrendered:\n%s", got)
+	}
+	if !strings.Contains(got, "example.com/blog") {
+		t.Fatalf("insert did not render .Module:\n%s", got)
+	}
+}
+
+func TestUpdateConflictReturnsError(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a generated app")
+	}
+	app, recipe, opts := setupHelloApp(t)
+	gitRecipe(t, recipe)
+	if err := Add(recipe, opts); err != nil {
+		t.Fatalf("add: %v\n%s", err, opts.Out)
+	}
+	path := filepath.Join(app, "app/controllers/hello.go")
+	body := strings.Replace(read(t, app, "app/controllers/hello.go"), "recipe's greeting", "user greeting", 1)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tmpl := filepath.Join(recipe, "recipe/hello.go.tmpl")
+	updated := strings.Replace(read(t, recipe, "recipe/hello.go.tmpl"), "recipe's greeting", "recipe greeting", 1)
+	if err := os.WriteFile(tmpl, []byte(updated), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRecipe(t, recipe)
+	resetOut(opts)
+	if err := Update(recipe, opts); err == nil {
+		t.Fatal("update should fail when the merge leaves conflict markers")
+	}
+	if !strings.Contains(read(t, app, "app/controllers/hello.go"), "<<<<<<<") {
+		t.Fatalf("expected conflict markers:\n%s", read(t, app, "app/controllers/hello.go"))
+	}
+}
+
 func TestAddPretendWritesNothing(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a generated app")
@@ -141,6 +283,50 @@ func TestAddPretendWritesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(app, "app/controllers/hello.go")); !os.IsNotExist(err) {
 		t.Fatal("pretend wrote hello.go")
+	}
+}
+
+func gitRecipe(t *testing.T, dir string) {
+	t.Helper()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); os.IsNotExist(err) {
+		run("init", "-q")
+		run("config", "user.email", "ci@example.com")
+		run("config", "user.name", "ci")
+	}
+	run("add", "-A")
+	run("commit", "-qm", "recipe")
+}
+
+func setupHelloApp(t *testing.T) (app, recipe string, opts Options) {
+	t.Helper()
+	root := t.TempDir()
+	app = filepath.Join(root, "blog")
+	recipe = writeHelloRecipe(t, root)
+	bogie := buildBogie(t)
+	cmd := exec.Command(bogie, "new", "blog", "--module=example.com/blog")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("new: %v\n%s", err, out)
+	}
+	var buf bytes.Buffer
+	opts = Options{
+		Root: app, Out: &buf, Bogie: "dev",
+		App: scaffold.Vars{Name: "blog", Module: "example.com/blog", EnvPrefix: "BLOG", DBName: "blog"},
+	}
+	return app, recipe, opts
+}
+
+func resetOut(opts Options) {
+	if buf, ok := opts.Out.(*bytes.Buffer); ok {
+		buf.Reset()
 	}
 }
 

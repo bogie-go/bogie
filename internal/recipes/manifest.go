@@ -83,7 +83,14 @@ func ParseManifest(dir string) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, fmt.Errorf("%s: %w", manifestName, err)
 	}
-	return ParseManifestBytes(b)
+	m, err := ParseManifestBytes(b)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if err := CheckRecipeTree(dir, m); err != nil {
+		return Manifest{}, err
+	}
+	return m, nil
 }
 
 // ParseManifestBytes parses a manifest. Unknown keys fail, and so do
@@ -144,12 +151,18 @@ func (m Manifest) validate() error {
 		if err := safeRel(f.Dest); err != nil {
 			return fmt.Errorf("%s: files[%d] dest: %w", manifestName, i, err)
 		}
+		if err := reservedDest(f.Dest); err != nil {
+			return fmt.Errorf("%s: files[%d] dest: %w", manifestName, i, err)
+		}
 	}
 	for i, ins := range m.Inserts {
 		if ins.File == "" || ins.Slot == "" || strings.TrimSpace(ins.Code) == "" {
 			return fmt.Errorf("%s: inserts[%d] needs file, slot and code", manifestName, i)
 		}
 		if err := safeRel(ins.File); err != nil {
+			return fmt.Errorf("%s: inserts[%d] file: %w", manifestName, i, err)
+		}
+		if err := reservedDest(ins.File); err != nil {
 			return fmt.Errorf("%s: inserts[%d] file: %w", manifestName, i, err)
 		}
 	}
@@ -160,10 +173,17 @@ func (m Manifest) validate() error {
 		if err := safeRel(mig.Src); err != nil {
 			return fmt.Errorf("%s: migrations[%d] src: %w", manifestName, i, err)
 		}
+		dest := mig.Dest
+		if dest == "" {
+			dest = "db/migrate/" + filepath.Base(mig.Src)
+		}
 		if mig.Dest != "" {
 			if err := safeRel(mig.Dest); err != nil {
 				return fmt.Errorf("%s: migrations[%d] dest: %w", manifestName, i, err)
 			}
+		}
+		if err := reservedDest(dest); err != nil {
+			return fmt.Errorf("%s: migrations[%d] dest: %w", manifestName, i, err)
 		}
 	}
 	for i, p := range m.Packages {
@@ -252,6 +272,61 @@ func safeRel(p string) error {
 	clean := filepath.ToSlash(filepath.Clean(p))
 	if clean == ".." || strings.HasPrefix(clean, "../") {
 		return fmt.Errorf("%q leaves the recipe", p)
+	}
+	return nil
+}
+
+// reservedDest reports a path a recipe must never write, even with --force.
+func reservedDest(p string) error {
+	clean := filepath.ToSlash(filepath.Clean(p))
+	switch clean {
+	case "bogie.toml", "go.mod", "go.sum", StateFile, ".git":
+		return fmt.Errorf("%q is reserved", p)
+	}
+	if clean == ".git" || strings.HasPrefix(clean, ".git/") {
+		return fmt.Errorf("%q is reserved", p)
+	}
+	return nil
+}
+
+// confinedFile resolves rel inside root and refuses a symlink that leaves
+// the recipe directory.
+func confinedFile(root, rel string) (string, error) {
+	if err := safeRel(rel); err != nil {
+		return "", err
+	}
+	joined := filepath.Join(root, filepath.FromSlash(rel))
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(joined)
+	if err != nil {
+		return "", err
+	}
+	relToRoot, err := filepath.Rel(resolvedRoot, resolved)
+	if err != nil {
+		return "", err
+	}
+	relToRoot = filepath.ToSlash(relToRoot)
+	if relToRoot == ".." || strings.HasPrefix(relToRoot, "../") {
+		return "", fmt.Errorf("%q resolves outside the recipe", rel)
+	}
+	return resolved, nil
+}
+
+// CheckRecipeTree verifies every src path stays inside dir after symlink
+// resolution.
+func CheckRecipeTree(dir string, m Manifest) error {
+	for _, f := range m.Files {
+		if _, err := confinedFile(dir, f.Src); err != nil {
+			return fmt.Errorf("recipe file %s: %w", f.Src, err)
+		}
+	}
+	for _, mig := range m.Migrations {
+		if _, err := confinedFile(dir, mig.Src); err != nil {
+			return fmt.Errorf("recipe migration %s: %w", mig.Src, err)
+		}
 	}
 	return nil
 }

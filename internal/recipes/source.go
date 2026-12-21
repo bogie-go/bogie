@@ -88,6 +88,38 @@ func Resolve(raw string) (*Resolved, error) {
 	return &Resolved{Spec: spec, Dir: dir, Ref: resolvedRef, Local: false, cleanup: dir, Manifest: man}, nil
 }
 
+// resolveLocalRef copies a local git recipe at ref into a temp dir, so
+// update can three-way merge against the version that was installed
+// without checking out the author's working tree.
+func resolveLocalRef(source, ref string) (*Resolved, error) {
+	dir, ok := localDir(source)
+	if !ok {
+		return nil, fmt.Errorf("recipe %s: not a local directory", source)
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	tmp, err := os.MkdirTemp("", "bogie-recipe-old-")
+	if err != nil {
+		return nil, err
+	}
+	if err := gitRun("", "clone", "--quiet", abs, tmp); err != nil {
+		_ = os.RemoveAll(tmp)
+		return nil, err
+	}
+	if err := gitRun(tmp, "checkout", "--quiet", ref); err != nil {
+		_ = os.RemoveAll(tmp)
+		return nil, err
+	}
+	man, err := ParseManifest(tmp)
+	if err != nil {
+		_ = os.RemoveAll(tmp)
+		return nil, err
+	}
+	return &Resolved{Spec: Spec{Source: source, Ref: ref}, Dir: tmp, Ref: ref, Local: true, cleanup: tmp, Manifest: man}, nil
+}
+
 // Close removes a clone made by Resolve. A local directory is left alone.
 func (r *Resolved) Close() {
 	if r != nil && r.cleanup != "" {
