@@ -65,7 +65,7 @@ func Doctor(args []string, out io.Writer) error {
 	check("bogie.toml", exists(Marker))
 
 	markerFiles := []struct{ file, marker string }{
-		{"app/controllers/application.go", "controllers"},
+		{rootServerFile(root), "controllers"},
 		{"app/application.go", "wire"},
 		{"app/controllers/routes.go", "routes"},
 		{"config/config.go", "config"},

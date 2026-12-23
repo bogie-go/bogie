@@ -1,8 +1,17 @@
 # Status
 
 Where Bogie stands, for whoever picks it up next, on whatever machine. Updated
-2026-12-13, after v1.2.1 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
+2026-12-23, after v1.2.1 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
 state.
+
+## Unreleased (v1.2.x)
+
+The root `Server` lives in `app/controllers/server.go` (it was
+`app/controllers/application.go`). `bogie new` writes the new name.
+Generators, `destroy` and `doctor` look for `server.go` first and fall
+back to `application.go` when only the old file is there. `bogie app:update`
+three-way merges a legacy `application.go` into `server.go` and removes
+the old file. DESIGN.md §5a.
 
 ## Milestones
 

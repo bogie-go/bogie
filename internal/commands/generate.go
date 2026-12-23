@@ -590,6 +590,7 @@ func generateIn(root string, args []string, out io.Writer) error {
 	for _, f := range toWrite {
 		pending[f.Path] = f.Content
 	}
+	wires = resolveRootServerWires(root, wires)
 	for _, w := range wires {
 		src, ok := pending[w.File]
 		if !ok {

@@ -141,7 +141,7 @@ bogie test
       create  app/views/posts.go
       create  app/controllers/posts_controller.go
       create  app/controllers/posts_controller_test.go
-      insert  app/controllers/application.go: Posts *PostsController
+      insert  app/controllers/server.go: Posts *PostsController
       insert  app/application.go: server.Posts = controllers.NewPostsController(store, log)
       insert  app/controllers/routes.go: s.Posts.SetupRoutes(&r.RouterGroup)
          run  sqlc generate

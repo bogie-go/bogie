@@ -87,7 +87,7 @@ nobody's secrets and can never open the development database.
     app/
       application.go             wiring: migrate at boot, config, connections, controllers
       controllers/
-        application.go           root Server, one NAMED field per controller
+        server.go                root Server, one NAMED field per controller
         routes.go                the whole routing table
         public.go                no-route fallback: a file in public/, else public/404.html
         welcome.go               the development page at /; gone once a route claims /
@@ -199,7 +199,7 @@ autoload, so a controller exists only once it is constructed,
 held and mounted. That is three one-line insertions, each above a marker
 comment, and the generator makes all three, idempotently:
 
-1. `app/controllers/application.go`, above `// bogie:controllers`: a named
+1. `app/controllers/server.go`, above `// bogie:controllers`: a named
    field, `Comments *CommentsController`.
 2. `app/application.go`, above `// bogie:wire`: its construction,
    `server.Comments = controllers.NewCommentsController(log)`.

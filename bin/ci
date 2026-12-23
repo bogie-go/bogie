@@ -51,6 +51,8 @@ scaffold() {
   go build -o "$CI_APP_DIR/bogie" . || return 1
   (cd "$CI_APP_DIR" && ./bogie new blog --module=example.com/blog) || return 1
   echo "generated app: $CI_APP_DIR/blog"
+  test -f "$CI_APP_DIR/blog/app/controllers/server.go" || { echo "bogie new did not write app/controllers/server.go"; return 1; }
+  test ! -f "$CI_APP_DIR/blog/app/controllers/application.go" || { echo "bogie new still wrote app/controllers/application.go"; return 1; }
   "$CI_APP_DIR/blog/bin/ci"
 }
 
@@ -822,6 +824,7 @@ updates() {
     "$b" app:update >"$dir/update.out" 2>&1 || { cat "$dir/update.out"; echo "$old: app:update failed"; cd "$OLDPWD"; return 1; }
     if grep -q conflict "$dir/update.out"; then cat "$dir/update.out"; echo "$old: app:update left conflicts"; cd "$OLDPWD"; return 1; fi
     test -f app/boot.go && test -f script/README.md && grep -q '^/.bogie/' .gitignore && grep -q '^.bogie/' .dockerignore || { echo "$old: boot.go, script/ or the ignore files are missing after app:update"; cd "$OLDPWD"; return 1; }
+    test -f app/controllers/server.go && test ! -f app/controllers/application.go || { echo "$old: app:update did not move app/controllers/application.go to server.go"; cd "$OLDPWD"; return 1; }
     if grep -q yaegi go.mod; then grep -n yaegi go.mod; echo "$old: yaegi is still in go.mod"; cd "$OLDPWD"; return 1; fi
     cp go.mod "$dir/go.mod.before"; cp go.sum "$dir/go.sum.before"
     go mod tidy && cmp go.mod "$dir/go.mod.before" && cmp go.sum "$dir/go.sum.before" || { echo "$old: go mod tidy changes go.mod after app:update"; cd "$OLDPWD"; return 1; }

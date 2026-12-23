@@ -103,7 +103,7 @@ AGENTS.md                     conventions, commands, recipes (§7)
 app/
   application.go              wiring: config, connections, controllers
   controllers/
-    application.go            root Server, one NAMED field per controller
+    server.go                 root Server, one NAMED field per controller
     routes.go                 the whole routing table
     public.go                 no-route fallback: a file in public/, else public/404.html (§5)
     welcome.go                the development page at /; gone once a route claims /
@@ -285,7 +285,7 @@ Writing a handler is easy. **Registering it is not**, because Go has no autoload
 In kchat, adding one controller touches three hand-written places:
 
 1. `app/application.go` — constructs it, injecting its dependencies.
-2. `app/controllers/application.go` — one field per sub-controller on the root `Server`.
+2. `app/controllers/server.go` — one field per sub-controller on the root `Server`.
 3. `app/controllers/routes.go` — mounts it.
 
 Worse, kchat builds the root positionally —
@@ -345,7 +345,7 @@ controller. Bogie now maps those two things to Go's two things, and in
   and `s.Posts.SetupRoutes(&r.RouterGroup)`. The type is named
   `PostsController`, not `Posts`, because it matches `posts_controller.rb` one
   for one and says what the file is in a directory that also holds
-  `application.go`, `routes.go` and `welcome.go`.
+  `server.go`, `routes.go` and `welcome.go`.
 - **A namespace is a Go package.** `bogie g controller internal/conversations
   index show` writes `app/controllers/internal_controllers/conversations_controller.go`
   with `type ConversationsController`. If the package does not exist, the
@@ -643,6 +643,17 @@ rather than merged, the marker is rewritten, and the credentials file and
 key are never looked at. A `+dirty` recorded version cannot be served by any
 proxy, and the command says so and reports two-way without writing.
 
+**The root Server file (v1.2.x).** Through v1.2.1 the root `Server` lived
+in `app/controllers/application.go`, beside `app/application.go`. New apps
+write `app/controllers/server.go`, matching a namespace package's
+`server.go`. Generators, `destroy` and `doctor` look for `server.go` first
+and fall back to `application.go` when only the old file is there, so an
+app that has not run `app:update` keeps working. `app:update` three-way
+merges the old file into `server.go` (base is what the recorded version
+generated as `application.go`) and removes `application.go`. A conflict
+leaves markers in `server.go` and keeps `application.go`; both files
+present and different is refused until one is removed.
+
 **The console and runner (2026-12-10, §12.14).** The merge alone brings an
 old app most of the way: for a v1.0.0 app it `create`s `app/boot.go` and
 `script/README.md`, merges `app/application.go` onto `Boot`, and updates
@@ -822,7 +833,7 @@ keeps moving. Reviewed 2026-09-30 against that commit, these are the findings
 the scaffold fixes rather than copies:
 
 - **Positional root wiring.** `controllers.NewServer` takes five controllers
-  as ordered arguments (`app/application.go`, `app/controllers/application.go`).
+  as ordered arguments (`app/application.go`, `app/controllers/application.go` in kchat; the scaffold writes `app/controllers/server.go`).
   Adding one changes a signature. Scaffold: named fields plus markers (§5).
 - **`spec/` is empty** (three `.gitkeep`s). Scaffold: no `spec/` (§3).
 - **Seeds bypass the binary.** Scaffold: `db seed` subcommand (§4).

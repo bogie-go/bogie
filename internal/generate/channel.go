@@ -47,7 +47,7 @@ func Channel(module, name string, first bool) ([]File, []Wire, error) {
 		}
 		files = append(files, shared...)
 		wires = append(wires,
-			Wire{File: "app/controllers/application.go", Marker: "controllers", Line: "Channels *channels.Hub", Import: importChannels},
+			Wire{File: RootServerFile, Marker: "controllers", Line: "Channels *channels.Hub", Import: importChannels},
 			Wire{File: "app/application.go", Marker: "wire", Import: importChannels, Line: "server.Channels, err = channels.Start(ctx, cfg.Database.URL, log, channels.AllowAnyOrigin(cfg.Env == config.EnvDevelopment))\n" +
 				"\tif err != nil {\n\t\treturn nil, err\n\t}"},
 		)
@@ -63,7 +63,7 @@ func Channel(module, name string, first bool) ([]File, []Wire, error) {
 		files = append(files, File{Path: f.path, Content: content})
 	}
 	wires = append(wires,
-		Wire{File: "app/controllers/application.go", Marker: "controllers", Line: vars.Type + "Channel *channels." + vars.Type + "Channel", Import: importChannels},
+		Wire{File: RootServerFile, Marker: "controllers", Line: vars.Type + "Channel *channels." + vars.Type + "Channel", Import: importChannels},
 		Wire{File: "app/application.go", Marker: "wire", Line: "server." + vars.Type + "Channel = channels.New" + vars.Type + "Channel(server.Channels, log)", Import: importChannels},
 		Wire{File: "app/controllers/routes.go", Marker: "routes", Line: fmt.Sprintf("r.GET(%q, gin.WrapH(s.%sChannel))", vars.Path, vars.Type)},
 	)
@@ -82,7 +82,7 @@ const ChannelHubFile = "app/channels/hub.go"
 func ChannelWirePrefixes(name string) []Wire {
 	typ := Camel(name)
 	return []Wire{
-		{File: "app/controllers/application.go", Line: typ + "Channel *channels." + typ + "Channel"},
+		{File: RootServerFile, Line: typ + "Channel *channels." + typ + "Channel"},
 		{File: "app/application.go", Line: "server." + typ + "Channel = "},
 		{File: "app/controllers/routes.go", Line: fmt.Sprintf("r.GET(%q,", ChannelPath(name))},
 	}
