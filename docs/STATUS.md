@@ -1,16 +1,8 @@
 # Status
 
 Where Bogie stands, for whoever picks it up next, on whatever machine. Updated
-2026-12-23, after v1.2.1 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
+2026-12-23, after v1.2.2 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
 state.
-
-## Unreleased (v1.2.x)
-
-The root `Server` lives in `app/controllers/server.go` (it was
-`app/controllers/application.go`). `bogie new` writes the new name.
-Generators, `destroy` and `doctor` use `server.go` only. An older app
-runs `bogie app:update`, which three-way merges `application.go` into
-`server.go` and removes the old file. DESIGN.md §5a.
 
 ## Milestones
 
@@ -28,6 +20,7 @@ runs `bogie app:update`, which three-way merges `application.go` into
 | v1.0.0: the first stable release and the 1.x compatibility promise | **v1.0.0 tagged 2026-11-14**: #41, #42 and #43 merged 2026-11-13; release notes in `docs/release-notes/v1.0.0.md` |
 | WebSocket channels: `bogie g channel` / `d channel`, a Hub and a Postgres LISTEN/NOTIFY `Broadcaster` (#58 Stage 1) | **done** 2026-12-12 (#62), **v1.2.0 tagged 2026-12-12**, notes in `docs/release-notes/v1.2.0.md`; DESIGN §12.15. Stage 2 (Action Cable / Turbo Streams at `/cable`) is next |
 | Recurring jobs in Rails 8-style `config/recurring.yml`, environment-keyed (issue #65) | **done** 2026-12-13 (#66), **v1.2.1 tagged 2026-12-13**, notes in `docs/release-notes/v1.2.1.md`; DESIGN §6b |
+| Root `Server` file renamed from `app/controllers/application.go` to `app/controllers/server.go`, with the `bogie app:update` migration | **done** 2026-12-23 (#76), **v1.2.2 tagged 2026-12-23**, notes in `docs/release-notes/v1.2.2.md`; DESIGN §5a |
 | `bin/dev`, `Procfile.dev` and `bogie dev` on goreman (issue #63) | **done** 2026-12-12 (#64), **v1.2.0 tagged 2026-12-12**; DESIGN §12.13 |
 | `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, PR #49; **v1.1.0 tagged 2026-12-11**, notes in `docs/release-notes/v1.1.0.md`; SQL query logging in the console is v1.1.1 (2026-12-11, #55, notes in `docs/release-notes/v1.1.1.md`); DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
 
@@ -35,7 +28,7 @@ runs `bogie app:update`, which three-way merges `application.go` into
 
 Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
 `@main` for main, `go install .` from a clone. First release: v0.1.0,
-2026-10-03; latest: v1.2.1, 2026-12-13.
+2026-10-03; latest: v1.2.2, 2026-12-23.
 
     bogie new NAME [--module=PATH] [--id=bigint|uuid] [--jobs]
                                                  NAME: lowercase letters, digits,
@@ -174,6 +167,20 @@ v0.7.0, which `app:update` does not move onto `MintFor`, `Claims.Role` or
 `middlewares.Role`. Every 1.x release keeps that promise; a change that
 breaks it waits for 2.0. The bogie-go.com version-bump PR merges after the
 tag exists.
+
+## v1.2.2
+
+Tagged 2026-12-23; the notes are `docs/release-notes/v1.2.2.md`. The root
+`Server` moves from `app/controllers/application.go` to
+`app/controllers/server.go` (#76): `bogie new` writes the new name, and
+generators, `destroy` and `doctor` use `server.go` only. An older app runs
+`bogie app:update`, which three-way merges `application.go` into `server.go`
+and removes the old file; until then, `g`, `d` and `doctor` stop on the
+missing `server.go`, while the app itself keeps building and running.
+The generated Kamal `.kamal/secrets` files warn against plaintext secrets
+(#69, issue #68). The 1.x compatibility promise's listed APIs hold. The book
+installs `@v1.0.0`; a reader on v1.2.2 sees `server.go` on the `insert` lines
+the book prints as `application.go`.
 
 ## v1.2.1
 
