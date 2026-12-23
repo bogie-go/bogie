@@ -221,8 +221,8 @@ func TestController(t *testing.T) {
 	if len(wires) != 3 || wires[0].Marker != "controllers" || wires[1].Marker != "wire" || wires[2].Marker != "routes" {
 		t.Errorf("wires = %+v", wires)
 	}
-	if wires[0].File != RootServerFile {
-		t.Errorf("root field goes in %s, want %s", wires[0].File, RootServerFile)
+	if wires[0].File != "app/controllers/server.go" {
+		t.Errorf("root field goes in %s, want app/controllers/server.go", wires[0].File)
 	}
 	if wires[0].Line != "Comments *CommentsController" || wires[0].Import != "" {
 		t.Errorf("field line = %+v", wires[0])

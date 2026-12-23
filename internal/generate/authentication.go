@@ -97,7 +97,7 @@ func AuthenticationWirePrefixes(name, shape string) []Wire {
 	var ws []Wire
 	if shape == "api_key" {
 		ws = append(ws,
-			Wire{File: RootServerFile, Line: "APIKeys *api_keys.Service"},
+			Wire{File: "app/controllers/server.go", Line: "APIKeys *api_keys.Service"},
 			Wire{File: "app/application.go", Line: "server.APIKeys ="},
 			Wire{File: "main.go", Line: `"api_keys":`},
 		)
@@ -1084,7 +1084,7 @@ func runAPIKeys(ctx context.Context, args []string) error {
 	)
 
 	wires := []Wire{
-		{File: RootServerFile, Marker: "controllers", Line: "APIKeys *api_keys.Service", Import: a.module + "/app/services/api_keys"},
+		{File: "app/controllers/server.go", Marker: "controllers", Line: "APIKeys *api_keys.Service", Import: a.module + "/app/services/api_keys"},
 		{File: "app/application.go", Marker: "wire", Line: "server.APIKeys = api_keys.New(store)", Import: a.module + "/app/services/api_keys"},
 		{File: "main.go", Marker: "commands", Line: `"api_keys": runAPIKeys,`},
 	}

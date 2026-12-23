@@ -8,10 +8,9 @@ state.
 
 The root `Server` lives in `app/controllers/server.go` (it was
 `app/controllers/application.go`). `bogie new` writes the new name.
-Generators, `destroy` and `doctor` look for `server.go` first and fall
-back to `application.go` when only the old file is there. `bogie app:update`
-three-way merges a legacy `application.go` into `server.go` and removes
-the old file. DESIGN.md §5a.
+Generators, `destroy` and `doctor` use `server.go` only. An older app
+runs `bogie app:update`, which three-way merges `application.go` into
+`server.go` and removes the old file. DESIGN.md §5a.
 
 ## Milestones
 

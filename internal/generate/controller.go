@@ -5,15 +5,6 @@ import (
 	"strings"
 )
 
-// RootServerFile is the root controllers.Server: named fields, NewServer
-// and Start. Through v1.2.1 that file was app/controllers/application.go;
-// commands still accept the old name so an app that has not run
-// app:update keeps working.
-const (
-	RootServerFile       = "app/controllers/server.go"
-	LegacyRootServerFile = "app/controllers/application.go"
-)
-
 // the resourceful actions and the routes they take. Anything else is a
 // GET under its own name, so `g controller posts search` gives
 // `get "posts/search"`. new and edit render forms and have no place in an
@@ -131,7 +122,7 @@ func Namespace(module, ns string) ([]File, []Wire, error) {
 		{Path: NamespaceSuitePath(ns), Content: namespaceSuite(module, ns)},
 	}
 	wires := []Wire{
-		{File: RootServerFile, Marker: "controllers", Line: fmt.Sprintf("%s *%s.Server", field, pkg), Import: importPath},
+		{File: "app/controllers/server.go", Marker: "controllers", Line: fmt.Sprintf("%s *%s.Server", field, pkg), Import: importPath},
 		{File: "app/application.go", Marker: "wire", Line: fmt.Sprintf("server.%s = %s.NewServer(log)", field, pkg), Import: importPath},
 		{File: "app/controllers/routes.go", Marker: "routes", Line: fmt.Sprintf("s.%s.SetupRoutes(&r.RouterGroup)", field)},
 	}
@@ -145,7 +136,7 @@ func WirePrefixes(ns, name string) []Wire {
 	field := Camel(name)
 	if ns == "" {
 		return []Wire{
-			{File: RootServerFile, Line: c.typeField()},
+			{File: "app/controllers/server.go", Line: c.typeField()},
 			{File: "app/application.go", Line: "server." + field + " ="},
 			{File: "app/controllers/routes.go", Line: "s." + field + ".SetupRoutes("},
 		}
@@ -162,7 +153,7 @@ func WirePrefixes(ns, name string) []Wire {
 func NamespaceWirePrefixes(ns string) []Wire {
 	field := Camel(ns)
 	return []Wire{
-		{File: RootServerFile, Line: field + " *" + ns + "_controllers.Server"},
+		{File: "app/controllers/server.go", Line: field + " *" + ns + "_controllers.Server"},
 		{File: "app/application.go", Line: "server." + field + " ="},
 		{File: "app/controllers/routes.go", Line: "s." + field + ".SetupRoutes("},
 	}
@@ -225,7 +216,7 @@ func (c controller) wires() []Wire {
 	field := Camel(c.name)
 	if c.ns == "" {
 		return []Wire{
-			{File: RootServerFile, Marker: "controllers", Line: c.typeField()},
+			{File: "app/controllers/server.go", Marker: "controllers", Line: c.typeField()},
 			{File: "app/application.go", Marker: "wire", Line: fmt.Sprintf("server.%s = controllers.New%s(log)", field, c.typeName()), Import: c.module + "/app/controllers"},
 			{File: "app/controllers/routes.go", Marker: "routes", Line: fmt.Sprintf("s.%s.SetupRoutes(&r.RouterGroup)", field)},
 		}

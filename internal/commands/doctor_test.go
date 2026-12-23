@@ -54,38 +54,19 @@ func TestDoctorOutsideAnAppReturnsTheErrorOnce(t *testing.T) {
 	}
 }
 
-// doctor looks for the controllers marker in server.go, and in the legacy
-// application.go when that is the file the app still has.
-func TestDoctorFindsTheControllersMarkerOnCurrentAndLegacyRootServer(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		name := "server.go"
-		if legacy {
-			name = "application.go"
-		}
-		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			t.Chdir(root)
-			if err := New([]string{"blog", "--skip-tidy", "--module=example.com/blog"}, &bytes.Buffer{}); err != nil {
-				t.Fatal(err)
-			}
-			app := filepath.Join(root, "blog")
-			if legacy {
-				if err := os.Rename(
-					filepath.Join(app, "app", "controllers", "server.go"),
-					filepath.Join(app, "app", "controllers", "application.go"),
-				); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Chdir(app)
-			var out bytes.Buffer
-			if err := Doctor(nil, &out); err != nil {
-				t.Fatalf("doctor: %v\n%s", err, out.String())
-			}
-			want := "marker bogie:controllers in app/controllers/" + name
-			if !strings.Contains(out.String(), want) {
-				t.Errorf("doctor did not check %s:\n%s", want, out.String())
-			}
-		})
+// doctor looks for the controllers marker in app/controllers/server.go.
+func TestDoctorFindsTheControllersMarkerInServerGo(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	if err := New([]string{"blog", "--skip-tidy", "--module=example.com/blog"}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(root, "blog"))
+	var out bytes.Buffer
+	if err := Doctor(nil, &out); err != nil {
+		t.Fatalf("doctor: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "marker bogie:controllers in app/controllers/server.go") {
+		t.Errorf("doctor did not check server.go:\n%s", out.String())
 	}
 }

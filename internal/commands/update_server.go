@@ -3,8 +3,13 @@ package commands
 import (
 	"bytes"
 	"fmt"
+)
 
-	"github.com/bogie-go/bogie/internal/generate"
+// The only names app:update uses for the root Server. Generators, destroy
+// and doctor know server.go alone; this file is what moves an older app.
+const (
+	rootServerPath       = "app/controllers/server.go"
+	legacyRootServerPath = "app/controllers/application.go"
 )
 
 // rootServerRename is what app:update decided about moving the root Server
@@ -24,10 +29,10 @@ type rootServerRename struct {
 // removed and server.go is merged as usual. When they exist and differ,
 // the update refuses rather than guessing which file is the Server.
 func planRootServerRename(ours, base, theirs map[string][]byte) (rootServerRename, error) {
-	if _, ok := theirs[generate.RootServerFile]; !ok {
+	if _, ok := theirs[rootServerPath]; !ok {
 		return rootServerRename{}, nil
 	}
-	legacy, current := generate.LegacyRootServerFile, generate.RootServerFile
+	legacy, current := legacyRootServerPath, rootServerPath
 	oLegacy, hasLegacy := ours[legacy]
 	oNew, hasNew := ours[current]
 
@@ -57,7 +62,7 @@ func remapBaseRootServer(base map[string][]byte) {
 	if base == nil {
 		return
 	}
-	legacy, current := generate.LegacyRootServerFile, generate.RootServerFile
+	legacy, current := legacyRootServerPath, rootServerPath
 	if _, ok := base[current]; ok {
 		delete(base, legacy)
 		return
@@ -78,7 +83,7 @@ func finishRootServerRename(results []result, plan rootServerRename, ours, their
 	if !plan.migrate && !plan.removeLegacy {
 		return results
 	}
-	legacy, current := generate.LegacyRootServerFile, generate.RootServerFile
+	legacy, current := legacyRootServerPath, rootServerPath
 	conflicted := false
 
 	if plan.migrate {
@@ -130,6 +135,6 @@ func finishRootServerRename(results []result, plan rootServerRename, ours, their
 // already records this version (a previous run that conflicted, or a
 // hand-moved bogie.toml).
 func leftoverLegacyRootServer(ours map[string][]byte) bool {
-	_, ok := ours[generate.LegacyRootServerFile]
+	_, ok := ours[legacyRootServerPath]
 	return ok
 }

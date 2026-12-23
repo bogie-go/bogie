@@ -646,10 +646,9 @@ proxy, and the command says so and reports two-way without writing.
 **The root Server file (v1.2.x).** Through v1.2.1 the root `Server` lived
 in `app/controllers/application.go`, beside `app/application.go`. New apps
 write `app/controllers/server.go`, matching a namespace package's
-`server.go`. Generators, `destroy` and `doctor` look for `server.go` first
-and fall back to `application.go` when only the old file is there, so an
-app that has not run `app:update` keeps working. `app:update` three-way
-merges the old file into `server.go` (base is what the recorded version
+`server.go`. Generators, `destroy` and `doctor` know only `server.go`.
+An older app runs `bogie app:update`, which three-way merges
+`application.go` into `server.go` (base is what the recorded version
 generated as `application.go`) and removes `application.go`. A conflict
 leaves markers in `server.go` and keeps `application.go`; both files
 present and different is refused until one is removed.

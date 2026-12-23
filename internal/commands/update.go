@@ -202,8 +202,8 @@ func Update(args []string, out io.Writer) error {
 			if r.path == "app/application.go" {
 				say("%12s  app/application.go: NewApplication starts with `core, err := Boot(ctx, os.Stderr)` (see app/boot.go), which `bogie console` and `bogie runner` share; resolve the markers to that\n", "hint")
 			}
-			if r.path == generate.RootServerFile {
-				say("%12s  %s: resolve the conflict markers, then delete %s if it is still there\n", "hint", generate.RootServerFile, generate.LegacyRootServerFile)
+			if r.path == rootServerPath {
+				say("%12s  %s: resolve the conflict markers, then delete %s if it is still there\n", "hint", rootServerPath, legacyRootServerPath)
 			}
 		}
 		if r.op == opRemove {
