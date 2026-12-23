@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -50,5 +51,22 @@ func TestDoctorOutsideAnAppReturnsTheErrorOnce(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Errorf("doctor also wrote %q to stdout", out.String())
+	}
+}
+
+// doctor looks for the controllers marker in app/controllers/server.go.
+func TestDoctorFindsTheControllersMarkerInServerGo(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	if err := New([]string{"blog", "--skip-tidy", "--module=example.com/blog"}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(root, "blog"))
+	var out bytes.Buffer
+	if err := Doctor(nil, &out); err != nil {
+		t.Fatalf("doctor: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "marker bogie:controllers in app/controllers/server.go") {
+		t.Errorf("doctor did not check server.go:\n%s", out.String())
 	}
 }

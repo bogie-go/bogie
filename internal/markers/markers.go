@@ -206,7 +206,7 @@ func PruneImports(src []byte) []byte {
 				name = segs[len(segs)-2]
 			}
 		}
-		// Comments do not count. application.go's example of a wire line
+		// Comments do not count. The root Server file's example of a wire line
 		// mentions posts.New; that must not keep the import after the real
 		// line is removed.
 		if name == "_" || regexp.MustCompile(`\b`+regexp.QuoteMeta(name)+`\.`).MatchString(withoutComments(rest)) {

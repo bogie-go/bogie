@@ -46,7 +46,7 @@ func TestNewHasNoChannels(t *testing.T) {
 	if err != nil || direct {
 		t.Errorf("bogie new requires coder/websocket directly (err %v):\n%s", err, readFile(t, app, "go.mod"))
 	}
-	for _, rel := range []string{"app/application.go", "app/controllers/application.go", "app/controllers/routes.go"} {
+	for _, rel := range []string{"app/application.go", "app/controllers/server.go", "app/controllers/routes.go"} {
 		if strings.Contains(readFile(t, app, rel), "channels") {
 			t.Errorf("%s mentions channels in a new app", rel)
 		}
@@ -85,10 +85,10 @@ func TestChannelGenerateAndDestroy(t *testing.T) {
 			t.Errorf("app/application.go lacks %q:\n%s", want, application)
 		}
 	}
-	server := readFile(t, app, "app/controllers/application.go")
+	server := readFile(t, app, "app/controllers/server.go")
 	for _, want := range []string{"Channels    *channels.Hub", "ChatChannel *channels.ChatChannel", "// bogie:controllers"} {
 		if !strings.Contains(server, want) {
-			t.Errorf("app/controllers/application.go lacks %q:\n%s", want, server)
+			t.Errorf("app/controllers/server.go lacks %q:\n%s", want, server)
 		}
 	}
 	if routes := readFile(t, app, "app/controllers/routes.go"); !strings.Contains(routes, "r.GET(\"/ws/chat\", gin.WrapH(s.ChatChannel))\n\t// bogie:routes") {
@@ -135,7 +135,7 @@ func TestChannelGenerateAndDestroy(t *testing.T) {
 	if err := generateIn(app, []string{"channel", "chat"}, &out); err != nil {
 		t.Fatalf("g channel chat again: %v\n%s", err, out.String())
 	}
-	for rel, field := range map[string]string{"app/controllers/application.go": "*channels.ChatChannel", "app/application.go": "server.ChatChannel =", "app/controllers/routes.go": "/ws/chat"} {
+	for rel, field := range map[string]string{"app/controllers/server.go": "*channels.ChatChannel", "app/application.go": "server.ChatChannel =", "app/controllers/routes.go": "/ws/chat"} {
 		if n := strings.Count(readFile(t, app, rel), field); n != 1 {
 			t.Errorf("%s has %q %d times after a second g channel chat", rel, field, n)
 		}
@@ -150,7 +150,7 @@ func TestChannelGenerateAndDestroy(t *testing.T) {
 			t.Errorf("%s survived destroy", rel)
 		}
 	}
-	for _, rel := range []string{"app/application.go", "app/controllers/application.go", "app/controllers/routes.go"} {
+	for _, rel := range []string{"app/application.go", "app/controllers/server.go", "app/controllers/routes.go"} {
 		if strings.Contains(readFile(t, app, rel), "LiveScores") {
 			t.Errorf("%s still registers live_scores:\n%s", rel, readFile(t, app, rel))
 		}
