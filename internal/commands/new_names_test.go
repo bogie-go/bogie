@@ -103,6 +103,7 @@ func TestNewHyphenatedApp(t *testing.T) {
 
 	// Underscored: the databases.
 	has("config/config.go", `localhost:5440/bogie_console_demo_" + env`)
+	has("config/config.go", `SecretKeyBase string`, "`mapstructure:\"secret_key_base\"`")
 	has("config/config_test.go", "bogie_console_demo_test", "bogie_console_demo_development")
 
 	// And no hyphen where one cannot go: an environment variable, a database.

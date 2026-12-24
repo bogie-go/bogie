@@ -10,11 +10,13 @@
 //	  addr: ":8080"
 //	database:
 //	  url: postgres://...
+//	secret_key_base: ...
 //
 // and a key's environment variable is its path, upper-cased: server.addr is
-// SERVER_ADDR, database.url is DATABASE_URL. The names are the user's to
-// choose, so there is no app prefix on them. (The variables that control the
-// process itself, {{.EnvPrefix}}_ENV and {{.EnvPrefix}}_MASTER_KEY, keep one.) `bogie g config`
+// SERVER_ADDR, database.url is DATABASE_URL, secret_key_base is
+// SECRET_KEY_BASE. The names are the user's to choose, so there is no app
+// prefix on them. (The variables that control the process itself,
+// {{.EnvPrefix}}_ENV and {{.EnvPrefix}}_MASTER_KEY, keep one.) `bogie g config`
 // adds a group.
 //
 // No globals and no init(): Load returns a struct, main passes it where it is
@@ -91,7 +93,11 @@ type Config struct {
 	// order, which is where `bogie g config` puts a new one: a group (with
 	// its own type in config/<group>.go) or a flat key.
 	Database DatabaseConfig `mapstructure:"database"`
-	Server   ServerConfig   `mapstructure:"server"`
+	// SecretKeyBase signs cookies and other tokens. `bogie new` writes a
+	// random development value; SECRET_KEY_BASE overrides it. Boot does not
+	// require it, so an older app still starts after app:update.
+	SecretKeyBase string       `mapstructure:"secret_key_base"`
+	Server        ServerConfig `mapstructure:"server"`
 	// bogie:config
 }
 

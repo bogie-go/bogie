@@ -68,9 +68,11 @@ committed ciphertext, keys never committed, environment variables override.
 edits that file with its own key. Every file is flat: groups at the top level
 (`server:`, `database:`, and any `bogie g config` adds), and a key's
 environment variable is its path, upper-cased: `server.addr` is overridden by
-`SERVER_ADDR`, `database.url` by `DATABASE_URL`. There is no app prefix on
-them, so a `DATABASE_URL` another app exports in your shell reaches this one
-in development (test never reads it).
+`SERVER_ADDR`, `database.url` by `DATABASE_URL`, `secret_key_base` by
+`SECRET_KEY_BASE`. There is no app prefix on them, so a `DATABASE_URL`
+another app exports in your shell reaches this one in development (test
+never reads it). `bogie new` seeds a random development `secret_key_base`;
+boot does not require it.
 
 Two variables, deliberately separate: `{{.EnvPrefix}}_ENV` is a closed set,
 `development`, `test`, `production`, and selects behaviour; staging is
