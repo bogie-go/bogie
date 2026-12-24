@@ -1,7 +1,7 @@
 # Status
 
 Where Bogie stands, for whoever picks it up next, on whatever machine. Updated
-2026-12-23, after v1.2.2 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
+2026-12-24, after v1.2.3 (see "v1.0.0" below). `docs/DESIGN.md` is the design and the reasoning; this file is the
 state.
 
 ## Milestones
@@ -20,6 +20,7 @@ state.
 | v1.0.0: the first stable release and the 1.x compatibility promise | **v1.0.0 tagged 2026-11-14**: #41, #42 and #43 merged 2026-11-13; release notes in `docs/release-notes/v1.0.0.md` |
 | WebSocket channels: `bogie g channel` / `d channel`, a Hub and a Postgres LISTEN/NOTIFY `Broadcaster` (#58 Stage 1) | **done** 2026-12-12 (#62), **v1.2.0 tagged 2026-12-12**, notes in `docs/release-notes/v1.2.0.md`; DESIGN §12.15. Stage 2 (Action Cable / Turbo Streams at `/cable`) is next |
 | Recurring jobs in Rails 8-style `config/recurring.yml`, environment-keyed (issue #65) | **done** 2026-12-13 (#66), **v1.2.1 tagged 2026-12-13**, notes in `docs/release-notes/v1.2.1.md`; DESIGN §6b |
+| Default `secret_key_base` seeded on `bogie new` and new credentials files (`bogie-go/credentials` v1.6.1), optional `Config.SecretKeyBase` | **done** 2026-12-24 (#78, credentials#1), **v1.2.3 tagged 2026-12-24**, notes in `docs/release-notes/v1.2.3.md` |
 | Root `Server` file renamed from `app/controllers/application.go` to `app/controllers/server.go`, with the `bogie app:update` migration | **done** 2026-12-23 (#76), **v1.2.2 tagged 2026-12-23**, notes in `docs/release-notes/v1.2.2.md`; DESIGN §5a |
 | `bin/dev`, `Procfile.dev` and `bogie dev` on goreman (issue #63) | **done** 2026-12-12 (#64), **v1.2.0 tagged 2026-12-12**; DESIGN §12.13 |
 | `bogie console` and `bogie runner`: the store at a prompt, and a compiled fallback | **built** 2026-12-10, issue #48, PR #49; **v1.1.0 tagged 2026-12-11**, notes in `docs/release-notes/v1.1.0.md`; SQL query logging in the console is v1.1.1 (2026-12-11, #55, notes in `docs/release-notes/v1.1.1.md`); DESIGN §12.14. A shared `app.Boot`, yaegi v0.16.3 behind an `Evaluator`, a dev-only host module under `.bogie/` (also pins the line editor); quiet start, `blog(dev):001>` prompt and `help`; line editing, history and colors at a terminal, `script/` and `bogie g script` for runner scripts |
@@ -28,7 +29,7 @@ state.
 
 Install: `go install github.com/bogie-go/bogie@latest` for the newest tag,
 `@main` for main, `go install .` from a clone. First release: v0.1.0,
-2026-10-03; latest: v1.2.2, 2026-12-23.
+2026-10-03; latest: v1.2.3, 2026-12-24.
 
     bogie new NAME [--module=PATH] [--id=bigint|uuid] [--jobs]
                                                  NAME: lowercase letters, digits,
@@ -167,6 +168,17 @@ v0.7.0, which `app:update` does not move onto `MintFor`, `Claims.Role` or
 `middlewares.Role`. Every 1.x release keeps that promise; a change that
 breaks it waits for 2.0. The bogie-go.com version-bump PR merges after the
 tag exists.
+
+## v1.2.3
+
+Tagged 2026-12-24; the notes are `docs/release-notes/v1.2.3.md`. `bogie new`
+seeds a fresh 32-byte `crypto/rand` hex `secret_key_base` in development
+credentials (#78), `bogie-go/credentials` is bumped to `v1.6.1`
+(credentials#1) so new environment files created via `make credentials ENV=...`
+do the same instead of writing `"initial: data"`, and `config.Config` adds an
+optional `SecretKeyBase` (`SECRET_KEY_BASE` overrides it; `validate()` stays
+non-blocking). `secret_key_base` is reserved in `bogie g config`. The 1.x
+compatibility promise holds.
 
 ## v1.2.2
 
