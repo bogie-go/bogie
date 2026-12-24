@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,7 +15,7 @@ import (
 )
 
 // The development credentials file is the one thing `new` cannot render from
-// a template: its key is random. So it is made
+// a template: its key is random, and so is secret_key_base. So it is made
 // here, after the templates, with the settings development starts from.
 //
 // Only development. Staging and production get their own files and keys when
@@ -24,18 +25,29 @@ const developmentSettings = `# Development settings for %[1]s. Edit with: make c
 #
 # Groups at the top level. A key's environment
 # variable is its path, upper-cased: server.addr is SERVER_ADDR, database.url
-# is DATABASE_URL, and the environment wins over this file. Keys you leave out
-# keep the defaults in config/config.go. Add a group or a key with bogie g
-# config; new top-level entries go in alphabetical order.
+# is DATABASE_URL, secret_key_base is SECRET_KEY_BASE, and the environment
+# wins over this file. Keys you leave out keep the defaults in
+# config/config.go. Add a group or a key with bogie g config; new top-level
+# entries go in alphabetical order.
 #
 # Staging and production live in their own files with their own keys:
 #   make credentials ENV=production
 database:
   url: postgres://postgres:postgres@localhost:5440/%[2]s_development?sslmode=disable
+secret_key_base: %[3]s
 server:
   addr: ":8080"
   log_level: debug
 `
+
+// secretKeyBase is 32 random bytes as 64 lowercase hex digits.
+func secretKeyBase() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
 
 // writeCredentials creates config/master.key and config/credentials.yml.enc
 // under dest. An existing key is never overwritten, since every file sealed
@@ -66,8 +78,12 @@ func writeCredentials(dest string, vars scaffold.Vars, pretend bool, report func
 	if err != nil {
 		return fmt.Errorf("new: %w", err)
 	}
+	secret, err := secretKeyBase()
+	if err != nil {
+		return fmt.Errorf("new: %w", err)
+	}
 	editor := credentials.NewConfigEditor(dir, "credentials.yml.enc", "master.key", "")
-	yaml := fmt.Sprintf(developmentSettings, vars.Name, vars.DBName)
+	yaml := fmt.Sprintf(developmentSettings, vars.Name, vars.DBName, secret)
 	if err := editor.EncryptAndSave([]byte(yaml), hex.EncodeToString(key)); err != nil {
 		return fmt.Errorf("new: %w", err)
 	}

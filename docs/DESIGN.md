@@ -765,7 +765,10 @@ Both are carried over from kchat unchanged in shape:
   file** (decided 2026-10-02): it runs from defaults and the environment, so
   tests need nobody's secrets, `bin/ci` needs no key, and a store test can
   never open the development database. `bogie new` generates
-  `config/master.key` and a sealed development file; staging and production
+  `config/master.key` and a sealed development file, and seeds a random
+  `secret_key_base` (32 bytes, 64 lowercase hex digits) as a flat key;
+  `SECRET_KEY_BASE` overrides it. Boot does not require the value, so an
+  older app still starts after `app:update`. Staging and production
   files are made by `make credentials ENV=<name>` when someone first needs
   them, so the development key opens nothing else.
 - Kamal 2. `config/deploy.yml` is staging; production is an overlay reached with

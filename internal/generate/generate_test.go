@@ -179,6 +179,19 @@ func TestParseConfigKeysAcceptsIntegerAndBooleanAliases(t *testing.T) {
 	}
 }
 
+func TestParseFlatConfigKeysRejectsReservedNames(t *testing.T) {
+	for _, name := range reservedFlatNames {
+		if _, err := ParseFlatConfigKeys([]string{name + "=x"}); err == nil {
+			t.Errorf("flat key %s accepted", name)
+		}
+	}
+	if _, err := ParseFlatConfigKeys([]string{"secret_key_base=x"}); err == nil {
+		t.Error("secret_key_base accepted as a flat key")
+	} else if !strings.Contains(err.Error(), "secret_key_base") {
+		t.Errorf("error %q does not name secret_key_base", err)
+	}
+}
+
 func TestParseAttrsDefaultsBareNameToString(t *testing.T) {
 	got := attrs(t, "title", "description")
 	for _, a := range got {

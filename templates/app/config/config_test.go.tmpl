@@ -135,6 +135,24 @@ var _ = Describe("Load", func() {
 			Expect(cfg.Source).To(Equal(filepath.Join(dir, "credentials.yml.enc")))
 		})
 
+		It("loads secret_key_base from the credentials and lets SECRET_KEY_BASE win", func() {
+			fromFile := strings.Repeat("ab", 32)
+			fromEnv := strings.Repeat("cd", 32)
+			dir := writeCredentials("secret_key_base: " + fromFile + "\n")
+			t.Setenv(config.EnvVar, "development")
+			t.Setenv(config.ConfigDirVar, dir)
+			t.Setenv("SECRET_KEY_BASE", "")
+
+			cfg, err := config.Load()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cfg.SecretKeyBase).To(Equal(fromFile), "the file's secret_key_base")
+
+			t.Setenv("SECRET_KEY_BASE", fromEnv)
+			cfg, err = config.Load()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cfg.SecretKeyBase).To(Equal(fromEnv), "the environment's value over the file")
+		})
+
 		// A deployment hands the key over in the environment and ships no key file.
 		It("takes the master key from the environment when there is no key file", func() {
 			dir := writeCredentials("server:\n  addr: \":7777\"\n")
@@ -163,6 +181,27 @@ var _ = Describe("Load", func() {
 
 			_, err := config.Load()
 			Expect(err).To(HaveOccurred())
+		})
+
+		// secret_key_base is optional on purpose: an older app after
+		// app:update, and the book's examples, still boot without it.
+		// Other production keys a generator may have added are set here so
+		// this check stays about SECRET_KEY_BASE alone; a fresh app ignores
+		// the extras.
+		It("boots without SECRET_KEY_BASE", func() {
+			t.Setenv(config.EnvVar, "production")
+			t.Setenv(config.ConfigDirVar, t.TempDir())
+			t.Setenv("DATABASE_URL", "postgres://app:secret@db:5432/{{.DBName}}")
+			t.Setenv("SECRET_KEY_BASE", "")
+			t.Setenv("CONTROL_SECRET", strings.Repeat("c", 32))
+			t.Setenv("TOKEN_SECRET", strings.Repeat("t", 32))
+			t.Setenv("SMTP_ADDRESS", "smtp.example.com")
+			t.Setenv("SMTP_PASSWORD", "x")
+			t.Setenv("RETRIES", "1")
+
+			cfg, err := config.Load()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cfg.SecretKeyBase).To(BeEmpty())
 		})
 	})
 })

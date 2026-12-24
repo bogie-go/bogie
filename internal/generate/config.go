@@ -366,7 +366,7 @@ func ConfigGroupHas(src []byte, key string) bool {
 
 // reservedFlatNames cannot be flat keys: they are Config's own fields, or the
 // app's own groups.
-var reservedFlatNames = []string{"env", "source", "key_file", "server", "database"}
+var reservedFlatNames = []string{"env", "source", "key_file", "server", "database", "secret_key_base"}
 
 // IsFlatConfigArg reports whether the first argument of `g config` is a flat
 // key (hello=world, retries:int) rather than the name of a group.
